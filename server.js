@@ -3646,66 +3646,6 @@ async function grantGoLiveEntitlement({
     }
 }
 
-// XAME_TRANSLATE_V1: live call translation (Google Cloud Translation; key stays on the server)
-const _xtRate = new Map();
-app.post('/api/translate', async (req, res) => {
-    try {
-        const authUser = await getAuthenticatedUserFromSession(req);
-        if (!authUser) {
-            return res.status(401).json({ success: false, message: 'Unauthorized.' });
-        }
-        const key = process.env.GOOGLE_TRANSLATE_API_KEY;
-        if (!key) {
-            return res.status(503).json({ success: false, message: 'Translation unavailable.' });
-        }
-        const text = String((req.body && req.body.text) || '').trim();
-        const source = String((req.body && req.body.source) || '').trim();
-        const target = String((req.body && req.body.target) || '').trim();
-        const langOk = (l) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(l);
-        if (!text || text.length > 500 || !langOk(target) || (source && !langOk(source))) {
-            return res.status(400).json({ success: false, message: 'Invalid request.' });
-        }
-        const who = String(authUser._id || authUser.id || req.ip);
-        const now = Date.now();
-        const hits = (_xtRate.get(who) || []).filter((t) => now - t < 60000);
-        if (hits.length >= 120) {
-            return res.status(429).json({ success: false, message: 'Too many requests.' });
-        }
-        hits.push(now);
-        _xtRate.set(who, hits);
-        const payload = JSON.stringify(Object.assign({ q: text, target, format: 'text' }, source ? { source } : {}));
-        const out = await new Promise((resolve, reject) => {
-            const r = require('https').request({
-                hostname: 'translation.googleapis.com',
-                path: '/language/translate/v2?key=' + encodeURIComponent(key),
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
-                timeout: 8000
-            }, (resp) => {
-                let body = '';
-                resp.on('data', (c) => { body += c; });
-                resp.on('end', () => {
-                    try { resolve({ status: resp.statusCode, json: JSON.parse(body) }); }
-                    catch (e) { reject(e); }
-                });
-            });
-            r.on('timeout', () => r.destroy(new Error('timeout')));
-            r.on('error', reject);
-            r.write(payload);
-            r.end();
-        });
-        const t = out.json && out.json.data && out.json.data.translations && out.json.data.translations[0];
-        if (out.status !== 200 || !t) {
-            console.error('translate upstream error:', out.status);
-            return res.status(502).json({ success: false, message: 'Translation failed.' });
-        }
-        return res.json({ success: true, translatedText: t.translatedText, detectedSource: t.detectedSourceLanguage || source || null });
-    } catch (err) {
-        console.error('translate error:', err.message);
-        return res.status(500).json({ success: false, message: 'Translation failed.' });
-    }
-});
-
 app.post('/api/live/trial/claim', async (req, res) => {
     try {
         const authUser = await getAuthenticatedUserFromSession(req);
@@ -8649,20 +8589,6 @@ io.on('connection', (socket) => {
         const uid = socketToUserMap.get(socket.id);
         const sid = findSocketId(recipientId);
         if (sid) io.to(sid).emit('call-resumed', { senderId: uid });
-    });
-
-    // XAME_TRANSLATE_V1: relay live call captions to the other party
-    socket.on('call-caption', ({ recipientId, text, lang, seq }) => {
-        const uid = socketToUserMap.get(socket.id);
-        const sid = findSocketId(recipientId);
-        if (!uid || !sid) return;
-        if (typeof text !== 'string' || text.length === 0 || text.length > 500) return;
-        io.to(sid).emit('call-caption', {
-            senderId: uid,
-            text,
-            lang: String(lang || '').slice(0, 12),
-            seq: Number(seq) || 0
-        });
     });
 
     socket.on('call-unanswered', async ({ recipientId, callId }) => {
