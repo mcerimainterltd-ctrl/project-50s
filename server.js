@@ -14480,6 +14480,14 @@ async function xamepayPayoutFunding(cur, amount, providerFee, reserve) {
 
 // XAMEPAY_PAYOUT_TABLE_V1: international bank and mobile-money payouts. A currency or rail opens only when it has an entry here,
 // and stays closed until the user is listed in XAMEPAY_PAYOUT_TEST_USERS (comma-separated IDs) or XAMEPAY_PAYOUT_OPEN_<RAIL>=true is set.
+// XAMEPAY_OPEN_COUNTRIES_V1: a rail is open to everyone if its own flag is true, its country is listed
+// in XAMEPAY_PAYOUT_OPEN_COUNTRIES (e.g. GH,KE,UG), or XAMEPAY_PAYOUT_OPEN_ALL=true.
+function xamepayRailOpen(key) {
+    if (process.env['XAMEPAY_PAYOUT_OPEN_' + key] === 'true' || process.env.XAMEPAY_PAYOUT_OPEN_ALL === 'true') return true;
+    const list = String(process.env.XAMEPAY_PAYOUT_OPEN_COUNTRIES || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+    const rail = XAMEPAY_PAYOUT_RAILS[key];
+    return !!rail && list.includes(rail.country);
+}
 const XAMEPAY_PAYOUT_RAILS = {
     GHS_MOMO: {
         currency: 'GHS', country: 'GH', kind: 'momo', banks: ['MTN'], minAmount: 1, maxAmount: 50,
@@ -14565,7 +14573,7 @@ function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, a
     const rail = XAMEPAY_PAYOUT_RAILS[key];
     if (accountNumber === '__QUOTE__') accountNumber = rail.kind === 'bank' ? '0'.repeat(rail.accountLength || 10) : (rail.dial || (rail.currency === 'KES' ? '254' : '233')) + '700000000';
     const testers = String(process.env.XAMEPAY_PAYOUT_TEST_USERS || '').split(',').map(x => x.trim()).filter(Boolean);
-    if (process.env['XAMEPAY_PAYOUT_OPEN_' + key] !== 'true' && !testers.includes(String(userId))) return closed();
+    if (!xamepayRailOpen(key) && !testers.includes(String(userId))) return closed();
     if (!Number.isFinite(amount) || amount < rail.minAmount) return bad(400, 'AMOUNT_TOO_SMALL', 'The minimum is ' + rail.minAmount + ' ' + rail.currency + '.');
     if (amount > rail.maxAmount) return bad(400, 'AMOUNT_TOO_LARGE', 'The maximum is ' + rail.maxAmount + ' ' + rail.currency + ' for now.');
     if (rail.wholeAmount && !Number.isInteger(amount)) return bad(400, 'WHOLE_AMOUNT', 'Enter a whole amount.');
@@ -14863,7 +14871,7 @@ function xamepayOpenRails(userId, country) {
     return Object.keys(XAMEPAY_PAYOUT_RAILS).filter(k => {
         const r = XAMEPAY_PAYOUT_RAILS[k];
         if (country && r.country !== country) return false;
-        return process.env['XAMEPAY_PAYOUT_OPEN_' + k] === 'true' || testers.includes(String(userId));
+        return xamepayRailOpen(k) || testers.includes(String(userId));
     }).map(k => ({ key: k, ...XAMEPAY_PAYOUT_RAILS[k] }));
 }
 const _xpBankListCache = {};
