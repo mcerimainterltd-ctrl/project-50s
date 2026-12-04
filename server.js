@@ -14542,7 +14542,7 @@ const XAMEPAY_PAYOUT_RAILS = {
         marginMultiplier: 1.5, feeStep: 50, minFee: 50
     },
     TZS_MOMO: {
-        currency: 'TZS', country: 'TZ', kind: 'momo', banks: ['MPS'], dial: '255',
+        currency: 'TZS', country: 'TZ', kind: 'momo', banks: ['AIRTEL', 'TIGO'], providerCodes: { AIRTEL: 'airtel', TIGO: 'tigo' }, dial: '255', // XAMEPAY_TZ_MOMO_CODES_V1
         minAmount: 2500, maxAmount: 25000, wholeAmount: true,
         // Flutterwave quoted a flat TZS 500 for mobile money (probe 2026-11-17).
         providerFee: () => 500,
@@ -14595,7 +14595,7 @@ function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, a
     }
     const pf = rail.providerFee(amount);
     const fee = Math.max(rail.minFee, Math.ceil(pf * rail.marginMultiplier / rail.feeStep - 1e-9) * rail.feeStep);
-    return { ok: true, rail: key, kind: rail.kind, bankCode: code, accountNumber: num, fee: Math.round(fee * 100) / 100,
+    return { ok: true, rail: key, kind: rail.kind, bankCode: (rail.providerCodes && rail.providerCodes[code]) || code, accountNumber: num, fee: Math.round(fee * 100) / 100,
         flwFee: Math.round(pf * 10000) / 10000, extra: rail.currency === 'NGN' ? {} : { beneficiary_name: name, debit_currency: 'NGN' } };
 }
 
