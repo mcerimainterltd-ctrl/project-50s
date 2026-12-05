@@ -10980,6 +10980,7 @@ app.post('/api/wallet/flw/init-payment', async (req, res) => {
             })
         });
         const data = await r.json();
+        if (!r.ok || data.status !== 'success') console.log('[XamePay card] checkout refused:', paymentCurrency, r.status, String(data && data.message).slice(0, 160));
 
         if (r.ok && data.status === 'success' && data.data && data.data.link) {
             return res.json({ success: true, paymentLink: data.data.link });
@@ -12040,6 +12041,32 @@ app.post('/api/wallet/flw/ussd', async (req, res) => {
 });
 
 // Flutterwave webhook
+// XAMEPAY_CARD_WEBHOOK_V1: credit a card payment from the webhook too, only after verifying it with Flutterwave.
+async function xamepayCardWebhookCredit(txId) {
+    try {
+        const secret = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET;
+        if (!secret || !/^[0-9]+$/.test(txId)) return 503;
+        const r = await fetch('https://api.flutterwave.com/v3/transactions/' + txId + '/verify',
+            { headers: { Authorization: 'Bearer ' + secret }, signal: AbortSignal.timeout(10000) });
+        const result = await r.json();
+        const pay = result && result.data;
+        if (!r.ok || result.status !== 'success' || !pay) return 503;
+        const userId = String((pay.meta && pay.meta.userId) || '').trim();
+        const amount = Number(pay.amount);
+        const currency = String(pay.currency || '').toUpperCase();
+        if (pay.status !== 'successful' || !userId || !String(pay.tx_ref || '').startsWith('xamepay-card-' + userId + '-') ||
+            !Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(currency)) {
+            console.log('[XamePay card] webhook payment not credited, details did not match:', txId);
+            return 200;
+        }
+        await creditWalletOnce('flutterwave', String(txId), userId, amount, 'Wallet funded via Card', '💳', currency);
+        return 200;
+    } catch (e) {
+        console.error('[XamePay card] webhook credit failed:', e.message);
+        return 503;
+    }
+}
+
 app.post('/api/wallet/flw/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   const secretHash = process.env.FLW_SECRET_HASH;
   const signature = req.headers['verif-hash'];
@@ -12054,7 +12081,7 @@ app.post('/api/wallet/flw/webhook', express.raw({ type: 'application/json' }), a
     const narration = payload.data.narration || '';
     const txRef     = payload.data.tx_ref || '';
     // Card payments are handled by /api/wallet/flw/card-callback — skip here
-    if (txRef.startsWith('xamepay-card-')) return res.status(200).send('OK');
+    if (txRef.startsWith('xamepay-card-')) return res.sendStatus(await xamepayCardWebhookCredit(String(payload.data.id ?? '')));
     // For virtual-account deposits, the server-generated reference is
     // authoritative; narration and metadata must not override its user binding.
     let userId = null;
@@ -16572,7 +16599,7 @@ app.post('/api/wallet/webhook/flw', express.raw({ type: 'application/json' }), a
         const txId = String(d.id ?? '').trim();
 
         // Card payments are handled by the callback/verification routes.
-        if (txRef.startsWith('xamepay-card-')) return res.sendStatus(200);
+        if (txRef.startsWith('xamepay-card-')) return res.sendStatus(await xamepayCardWebhookCredit(txId));
 
         if (!process.env.FLW_SECRET || !/^\d+$/.test(txId) || !txRef) {
             console.error('Flutterwave secondary webhook cannot verify payment.');
