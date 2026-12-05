@@ -15048,6 +15048,20 @@ app.get('/api/admin/collect-probe', async (req, res) => {
     return res.json({ success: true, results });
 });
 
+// XAMEPAY_CURRENCY_USAGE_V1: admin-only, read-only. Counts wallets in one currency; no user IDs.
+app.get('/api/admin/currency-usage', async (req, res) => {
+    if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
+    const cur = String(req.query.cur || '').toUpperCase();
+    if (!/^[A-Z]{3}$/.test(cur)) return res.status(400).json({ success: false, message: 'cur must be a 3-letter code.' });
+    try {
+        const wallets = await Wallet.countDocuments({ currency: cur });
+        const funded = await Wallet.find({ currency: cur, balance: { $ne: 0 } }).select('balance -_id').lean();
+        const withHistory = await Wallet.countDocuments({ 'transactions.currency': cur });
+        return res.json({ success: true, cur, wallets, walletsWithBalance: funded.length,
+            totalBalance: funded.reduce((t, w) => t + Number(w.balance || 0), 0), walletsWithHistory: withHistory });
+    } catch (e) { return res.status(500).json({ success: false, message: e.message }); }
+});
+
 // XAMEPAY_RAILS_STATUS_V1: admin-only, read-only.
 app.get('/api/admin/rails-status', (req, res) => {
     if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
