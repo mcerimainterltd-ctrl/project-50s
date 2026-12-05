@@ -53,16 +53,22 @@ const REGIONS = {
   AU: { name: 'Australia', currency: 'AUD', enabled: false }
 };
 
+// A country is open if enabled above, or listed in XAMEPAY_WALLET_OPEN_COUNTRIES (e.g. UG,TZ).
+function isOpen(cc) {
+  const list = String(process.env.XAMEPAY_WALLET_OPEN_COUNTRIES || '').split(',').map(x => x.trim().toUpperCase());
+  return !!REGIONS[cc] && (REGIONS[cc].enabled || list.includes(cc));
+}
+
 function regionFor(code) {
   const cc = String(code || '').trim().toUpperCase();
   const r = REGIONS[cc];
-  return r ? { code: cc, ...r } : null;
+  return r ? { code: cc, ...r, enabled: isOpen(cc) } : null;
 }
 
 function enabledRegions() {
   return Object.keys(REGIONS)
-    .filter(cc => REGIONS[cc].enabled)
-    .map(cc => ({ code: cc, ...REGIONS[cc] }));
+    .filter(isOpen)
+    .map(cc => ({ code: cc, ...REGIONS[cc], enabled: true }));
 }
 
 module.exports = { REGIONS, regionFor, enabledRegions };
