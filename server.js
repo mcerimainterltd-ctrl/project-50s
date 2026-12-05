@@ -14591,11 +14591,11 @@ const XAMEPAY_PAYOUT_RAILS = {
         marginMultiplier: 1.5, feeStep: 500, minFee: 500
     }
 };
-function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, accName) {
+function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, accName, country) {
     const bad = (status, code, message) => ({ ok: false, status, code, message });
     const closed = () => bad(403, 'PAYOUT_NOT_AVAILABLE', 'Bank transfers from this wallet are not available yet.');
     const code = String(bankCode || '').trim().toUpperCase();
-    const key = Object.keys(XAMEPAY_PAYOUT_RAILS).find(k => XAMEPAY_PAYOUT_RAILS[k].currency === walletCur && (XAMEPAY_PAYOUT_RAILS[k].banks ? XAMEPAY_PAYOUT_RAILS[k].banks.includes(code) : XAMEPAY_PAYOUT_RAILS[k].matches(code)));
+    const key = Object.keys(XAMEPAY_PAYOUT_RAILS).find(k => XAMEPAY_PAYOUT_RAILS[k].currency === walletCur && (!country || XAMEPAY_PAYOUT_RAILS[k].country === country) && (XAMEPAY_PAYOUT_RAILS[k].banks ? XAMEPAY_PAYOUT_RAILS[k].banks.includes(code) : XAMEPAY_PAYOUT_RAILS[k].matches(code)));
     if (!key) return closed();
     const rail = XAMEPAY_PAYOUT_RAILS[key];
     if (accountNumber === '__QUOTE__') accountNumber = rail.kind === 'bank' ? '0'.repeat(rail.accountLength || 10) : (rail.dial || (rail.currency === 'KES' ? '254' : '233')) + '700000000';
@@ -14610,6 +14610,8 @@ function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, a
     if (rail.kind === 'bank') {
         if (!/^\d{8,18}$/.test(num)) return bad(400, 'BAD_NUMBER', 'Enter a valid bank account number.');
         if (rail.accountLength && num.length !== rail.accountLength) return bad(400, 'BAD_NUMBER', 'Enter a valid ' + rail.accountLength + '-digit account number.');
+    } else if (rail.live) {
+        if (!num.startsWith(rail.dial) || num.length < 11 || num.length > 15) return bad(400, 'BAD_NUMBER', 'Enter the mobile number starting with ' + rail.dial + '.');
     } else if (rail.dial) {
         if (/^0\d{9}$/.test(num)) num = rail.dial + num.slice(1);
         if (num.length !== rail.dial.length + 9 || !num.startsWith(rail.dial)) return bad(400, 'BAD_NUMBER', 'Enter a valid mobile number.');
@@ -14625,6 +14627,62 @@ function xamepayPayoutPlan(walletCur, userId, bankCode, accountNumber, amount, a
     return { ok: true, rail: key, kind: rail.kind, bankCode: (rail.providerCodes && rail.providerCodes[code]) || code, accountNumber: num, fee: Math.round(fee * 100) / 100,
         flwFee: Math.round(pf * 10000) / 10000, extra: rail.currency === 'NGN' ? {} : { beneficiary_name: name, debit_currency: 'NGN' } };
 }
+
+// XAMEPAY_LIVE_RAILS_V1: rails for countries without a hand-written one, from Flutterwave's live bank list and fee.
+const XAMEPAY_DIAL = { CI: '225', SN: '221', CM: '237', CF: '236', TD: '235', CG: '242', GA: '241', TG: '228', RW: '250', TZ: '255', ZM: '260' };
+async function xamepayLoadLiveRails() {
+    if (process.env.XAMEPAY_LIVE_RAILS !== 'true') return;
+    const key = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET;
+    if (!key) return;
+    const get = async (path) => (await fetch('https://api.flutterwave.com/v3/' + path,
+        { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(12000) })).json();
+    const isMomo = (n) => !/bank|banque/i.test(n) && /money|momo|mpesa|m-pesa|halopesa|^(airtel|mtn|moov|wave|orange|tigo|cmmtn|cmorange)/i.test(n);
+    const maxNgn = Number(process.env.XAMEPAY_LIVE_MAX_NGN || 50000);
+    const regions = require('./xamepay-regions').REGIONS;
+    let added = 0;
+    for (const cc of Object.keys(regions)) {
+        if (cc === 'NG') continue;
+        const cur = regions[cc].currency;
+        try {
+            const have = Object.keys(XAMEPAY_PAYOUT_RAILS).filter(k => !k.startsWith('LIVE_') && XAMEPAY_PAYOUT_RAILS[k].country === cc)
+                .map(k => XAMEPAY_PAYOUT_RAILS[k].kind);
+            if (have.includes('bank') && have.includes('momo')) continue;
+            const list = await get('banks/' + cc);
+            if (!list || !Array.isArray(list.data) || !list.data.length) continue;
+            const all = list.data.map(x => ({ code: String(x.code || ''), name: String(x.name || '') })).filter(x => x.code);
+            const momo = all.filter(x => isMomo(x.name));
+            const rate = (await fxRate('NGN', cur)).destPerSource;
+            const whole = ['XOF', 'XAF', 'RWF', 'UGX', 'TZS', 'BIF', 'GNF'].includes(cur);
+            for (const kind of ['momo', 'bank']) {
+                if (have.includes(kind)) continue;
+                const items = kind === 'momo' ? momo : all.filter(x => !isMomo(x.name));
+                if (!items.length || (kind === 'momo' && !XAMEPAY_DIAL[cc])) continue;
+                const f = await get('transfers/fee?amount=1000&currency=' + cur + '&type=' + (kind === 'momo' ? 'mobilemoney' : 'account'));
+                if (!f || f.status !== 'success' || !Array.isArray(f.data) || !f.data.length) continue;
+                let flat = 0, pct = 0;
+                for (const x of f.data) {
+                    const v = Number(x.fee) || 0;
+                    if (x.fee_type === 'percentage') pct += v >= 1 ? v / 100 : v; else flat += v;
+                }
+                const momoCodes = momo.map(x => x.code.toUpperCase());
+                const codes = items.map(x => x.code.toUpperCase());
+                XAMEPAY_PAYOUT_RAILS['LIVE_' + cc + '_' + kind.toUpperCase()] = {
+                    live: true, currency: cur, country: cc, kind, dial: XAMEPAY_DIAL[cc],
+                    banks: kind === 'momo' ? codes : null,
+                    matches: (c) => codes.includes(c) && !(kind === 'bank' && momoCodes.includes(c)),
+                    providerCodes: Object.fromEntries(items.map(x => [x.code.toUpperCase(), x.code])),
+                    minAmount: Math.ceil(1000 * rate), maxAmount: Math.floor(maxNgn * rate), wholeAmount: whole,
+                    providerFee: (amt) => flat + amt * pct,
+                    marginMultiplier: 1.5, feeStep: whole ? 1 : 0.01, minFee: whole ? 1 : 0.01
+                };
+                added++;
+            }
+        } catch (e) { console.log('[XamePay live rails]', cc, e.message); }
+    }
+    console.log('[XamePay live rails] loaded:', added);
+}
+setTimeout(xamepayLoadLiveRails, 15000);
+setInterval(xamepayLoadLiveRails, 6 * 60 * 60 * 1000);
 
 // XAMEPAY_PAYOUT_QUOTE_V1: fee quote for a non-naira bank or mobile-money payout. Read-only; uses the same table as send-bank.
 app.get('/api/wallet/payout/quote', async (req, res) => {
@@ -14760,7 +14818,7 @@ app.get('/api/wallet/abroad/quote', async (req, res) => {
         const from = crossCur(w);
         const to = region.currency;
         if (from === to) return res.json({ success: true, needed: false, from, to });
-        const p = xamepayPayoutPlan(to, userId, bank, '__QUOTE__', amount, 'Quote Check');
+        const p = xamepayPayoutPlan(to, userId, bank, '__QUOTE__', amount, 'Quote Check', region.code);
         if (!p.ok) return res.status(p.status).json({ success: false, code: p.code, message: p.message });
         const f = await xamepayPayoutFunding(to, amount, p.flwFee, false);
         if (!f.ok) return res.status(503).json({ success: false, code: 'PAYOUT_TEMPORARILY_UNAVAILABLE', message: f.message });
@@ -14796,7 +14854,7 @@ app.post('/api/wallet/abroad/send', async (req, res) => {
         const from = crossCur(w);
         if (from !== q.from) return fail(409, 'CURRENCY_CHANGED', 'Your wallet currency changed. Please request a new quote.');
         const accName = String(b.accName || '').trim();
-        const plan = xamepayPayoutPlan(q.to, userId, q.bank, b.account_number, Number(q.amount), accName);
+        const plan = xamepayPayoutPlan(q.to, userId, q.bank, b.account_number, Number(q.amount), accName, q.country);
         if (!plan.ok) return fail(plan.status, plan.code, plan.message);
         if (plan.bankCode !== q.bank || Math.abs(plan.fee - Number(q.feeDest)) > 0.005) return fail(409, 'QUOTE_INVALID', 'The fee changed. Please request a new quote.');
         const fingerprint = require('crypto').createHash('sha256')
