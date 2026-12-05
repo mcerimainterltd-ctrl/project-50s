@@ -50,7 +50,24 @@ const REGIONS = {
   IN: { name: 'India', currency: 'INR', enabled: false },
   AE: { name: 'UAE', currency: 'AED', enabled: false },
   CA: { name: 'Canada', currency: 'CAD', enabled: false },
-  AU: { name: 'Australia', currency: 'AUD', enabled: false }
+  AU: { name: 'Australia', currency: 'AUD', enabled: false },
+  // Added from the app list
+  JP: { name: "Japan", currency: 'JPY', enabled: false },
+  SG: { name: "Singapore", currency: 'SGD', enabled: false },
+  SA: { name: "Saudi Arabia", currency: 'SAR', enabled: false },
+  TR: { name: "Turkey", currency: 'TRY', enabled: false },
+  MX: { name: "Mexico", currency: 'MXN', enabled: false },
+  ID: { name: "Indonesia", currency: 'IDR', enabled: false },
+  PH: { name: "Philippines", currency: 'PHP', enabled: false },
+  MY: { name: "Malaysia", currency: 'MYR', enabled: false },
+  BR: { name: "Brazil", currency: 'BRL', enabled: false },
+  QA: { name: "Qatar", currency: 'QAR', enabled: false },
+  VN: { name: "Vietnam", currency: 'VND', enabled: false },
+  TH: { name: "Thailand", currency: 'THB', enabled: false },
+  PK: { name: "Pakistan", currency: 'PKR', enabled: false },
+  ZW: { name: "Zimbabwe", currency: 'ZWL', enabled: false },
+  CO: { name: "Colombia", currency: 'COP', enabled: false },
+  AR: { name: "Argentina", currency: 'ARS', enabled: false }
 };
 
 // A country is open if enabled above, or listed in XAMEPAY_WALLET_OPEN_COUNTRIES (e.g. UG,TZ).
