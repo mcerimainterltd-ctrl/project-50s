@@ -14480,6 +14480,26 @@ async function xamepayGhBranch(bankCode, wanted, cc) {
 // XAMEPAY_PAYOUT_FUNDING_V1: before a non-naira payout, check that the Flutterwave naira balance (which funds it through debit_currency NGN) covers the estimated cost. Fails closed.
 let _xpPayoutInflight = [];
 async function xamepayPayoutFunding(cur, amount, providerFee, reserve) {
+    // XAMEPAY_BALANCE_FIRST_V1: when switched on, pay from the payout currency's own balance if it covers amount plus fee. Otherwise naira, as before.
+    if (process.env.XAMEPAY_BALANCE_FIRST === 'true' && cur !== 'NGN') {
+        try {
+            const k = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || FLW_SECRET;
+            const br = await fetch('https://api.flutterwave.com/v3/balances/' + encodeURIComponent(cur), { headers: { Authorization: 'Bearer ' + k }, signal: AbortSignal.timeout(12000) });
+            const bj = await br.json().catch(() => null);
+            const own = Number(bj && bj.data && bj.data.available_balance);
+            const need = (amount + providerFee) * 1.05;
+            _xpPayoutInflight = _xpPayoutInflight.filter(x => Date.now() - x.at < 10 * 60 * 1000);
+            const taken = _xpPayoutInflight.reduce((t, x) => t + (x.cur === cur ? x.amt : 0), 0);
+            if (br.ok && Number.isFinite(own) && Number.isFinite(need) && own - taken >= need) {
+                if (reserve) {
+                    _xpPayoutInflight.push({ at: Date.now(), ngn: 0, cur, amt: need });
+                    console.log('[XamePay funding] paying from own balance:', cur);
+                }
+                return { ok: true, debit: cur };
+            }
+        } catch (e) { console.log('[XamePay funding] own balance check failed, using naira:', cur, e.message); }
+        if (reserve) console.log('[XamePay funding] paying from naira balance for:', cur);
+    }
     const unavailable = { ok: false, message: 'This transfer type is temporarily unavailable. Please try again later.' };
     try {
         const key = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || FLW_SECRET;
@@ -14876,7 +14896,7 @@ app.post('/api/wallet/abroad/send', async (req, res) => {
         }
         const fund = await xamepayPayoutFunding(q.to, Number(q.amount), plan.flwFee, true);
         if (!fund.ok) return fail(503, 'PAYOUT_TEMPORARILY_UNAVAILABLE', fund.message);
-        const extra = { ...plan.extra };
+        const extra = { ...plan.extra }; if (fund.debit) extra.debit_currency = fund.debit;
         if (meta) { if (XAMEPAY_PAYOUT_RAILS[plan.rail].senderTopLevel) Object.assign(extra, meta, { mobile_number: '+' + meta.mobile_number }); else extra.meta = meta; }
         if (plan.kind === 'bank' && XAMEPAY_PAYOUT_RAILS[plan.rail].branch) {
             const br = await xamepayGhBranch(plan.bankCode, b.branch_code, XAMEPAY_PAYOUT_RAILS[plan.rail].country);
@@ -16312,7 +16332,7 @@ app.post('/api/wallet/send-bank', async (req, res) => {
                 if (!_sc) return res.status(400).json({ success: false, code: 'SENDER_COUNTRY_REQUIRED', message: 'Your phone number country is not supported for this transfer type yet.' });
                 _senderMeta = { sender: senderFullName, sender_country: _sc, mobile_number: _ph };
             }
-            const _f = await xamepayPayoutFunding(walletCur, requestedAmount, _p.flwFee, true);
+            const _f = await xamepayPayoutFunding(walletCur, requestedAmount, _p.flwFee, true); if (_f.debit) _p.extra = { ..._p.extra, debit_currency: _f.debit };
             if (!_f.ok) return res.status(503).json({ success: false, code: 'PAYOUT_TEMPORARILY_UNAVAILABLE', message: _f.message });
             _rail = _p;
             if (_senderMeta) _rail.extra = XAMEPAY_PAYOUT_RAILS[_p.rail].senderTopLevel ? { ..._rail.extra, ..._senderMeta, mobile_number: '+' + _senderMeta.mobile_number } : { ..._rail.extra, meta: _senderMeta };
