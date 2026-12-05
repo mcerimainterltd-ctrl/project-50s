@@ -13051,6 +13051,13 @@ async function reserveWalletTransfer({
                 err.code = 'INSUFFICIENT_WALLET_BALANCE';
                 throw err;
             }
+
+            // XAMEPAY_TXN_CURRENCY_V1: record the currency the wallet was debited in.
+            await Wallet.updateOne(
+                { xameId: userId, 'transactions.id': reference },
+                { $set: { 'transactions.$.currency': wallet.currency || 'NGN' } },
+                { session }
+            );
         });
 
         const transfer = await WalletTransferLedger.findById(transferId).lean();
