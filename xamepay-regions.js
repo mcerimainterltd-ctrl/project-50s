@@ -65,7 +65,7 @@ const REGIONS = {
   VN: { name: "Vietnam", currency: 'VND', enabled: false },
   TH: { name: "Thailand", currency: 'THB', enabled: false },
   PK: { name: "Pakistan", currency: 'PKR', enabled: false },
-  ZW: { name: "Zimbabwe", currency: 'ZWL', enabled: false },
+  ZW: { name: "Zimbabwe", currency: 'ZWG', enabled: false },
   CO: { name: "Colombia", currency: 'COP', enabled: false },
   AR: { name: "Argentina", currency: 'ARS', enabled: false }
 };
