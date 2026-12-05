@@ -15039,6 +15039,26 @@ app.get('/api/admin/rails-status', (req, res) => {
         openCountries: [...new Set(xamepayOpenRails(userId).map(r => r.country))].join(',') });
 });
 
+// XAMEPAY_FX_ROUTE_PROBE_V1: admin-only, read-only.
+app.get('/api/admin/fx-route-probe', async (req, res) => {
+    if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
+    const key = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || FLW_SECRET;
+    const out = { balances: [], rates: [] };
+    try {
+        const r = await fetch('https://api.flutterwave.com/v3/balances', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(12000) });
+        const j = await r.json();
+        out.balances = (j.data || []).map(b => b.currency + (Number(b.available_balance) > 0 ? ' (funded)' : ' (empty)'));
+    } catch (e) { out.balanceError = e.message; }
+    const tryRaw = async (a, b) => { try { return (await fxRateRaw(a, b)).rate; } catch (e) { return null; } };
+    out.ngnUsd = await tryRaw('NGN', 'USD');
+    for (const cur of ['INR', 'JPY', 'SAR', 'IDR', 'PHP', 'MYR', 'BRL', 'QAR', 'VND', 'PKR', 'COP', 'ARS', 'MXN']) {
+        const row = { cur, direct: await tryRaw('NGN', cur), viaUsd: await tryRaw('USD', cur) };
+        try { row.reference = await fxReference('USD', cur); } catch (e) { row.reference = null; }
+        out.rates.push(row);
+    }
+    return res.json(out);
+});
+
 // XAMEPAY_CURRENCY_PROBE_V1: admin-only, read-only. For each CUR:CC pair, shows Flutterwave's live transfer fee, bank list size, mobile-money-like entries and the NGN rate. Moves no money.
 app.get('/api/admin/payout-currency-probe', async (req, res) => {
     if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
