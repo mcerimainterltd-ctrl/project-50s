@@ -14480,8 +14480,8 @@ async function xamepayGhBranch(bankCode, wanted, cc) {
 // XAMEPAY_PAYOUT_FUNDING_V1: before a non-naira payout, check that the Flutterwave naira balance (which funds it through debit_currency NGN) covers the estimated cost. Fails closed.
 let _xpPayoutInflight = [];
 async function xamepayPayoutFunding(cur, amount, providerFee, reserve) {
-    // XAMEPAY_BALANCE_FIRST_V1: when switched on, pay from the payout currency's own balance if it covers amount plus fee. Otherwise naira, as before.
-    if (process.env.XAMEPAY_BALANCE_FIRST === 'true' && cur !== 'NGN') {
+    // XAMEPAY_BALANCE_FIRST_V1: unless switched off, pay from the payout currency's own balance if it covers amount plus fee. Otherwise naira, as before.
+    if (process.env.XAMEPAY_BALANCE_FIRST !== 'false' && cur !== 'NGN') {
         try {
             const k = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || FLW_SECRET;
             const br = await fetch('https://api.flutterwave.com/v3/balances/' + encodeURIComponent(cur), { headers: { Authorization: 'Bearer ' + k }, signal: AbortSignal.timeout(12000) });
