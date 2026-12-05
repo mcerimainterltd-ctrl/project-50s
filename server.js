@@ -14946,6 +14946,30 @@ app.get('/api/wallet/abroad/banks', async (req, res) => {
     } catch (e) { return res.status(503).json({ success: false, message: 'Could not load the bank list. Try again shortly.' }); }
 });
 
+// XAMEPAY_COLLECT_PROBE_V1: admin-only. Which region currencies get a checkout link. Nothing is paid or credited.
+app.get('/api/admin/collect-probe', async (req, res) => {
+    if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
+    const secret = process.env.FLW_SECRET_KEY || process.env.FLW_SECRET;
+    if (!secret) return res.status(503).json({ success: false, message: 'Provider not configured.' });
+    const list = [...new Set(Object.values(require('./xamepay-regions').REGIONS).map(r => r.currency))];
+    const check = async (currency) => {
+        try {
+            const r = await fetch('https://api.flutterwave.com/v3/payments', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tx_ref: 'probe-' + currency + '-' + Date.now(), amount: 1000, currency,
+                    redirect_url: process.env.SERVER_URL + '/payment-failed', customer: { email: 'probe@xamepage.app' } }),
+                signal: AbortSignal.timeout(12000)
+            });
+            const j = await r.json().catch(() => null);
+            return { currency, link: !!(r.ok && j && j.data && j.data.link), message: String((j && j.message) || r.status).slice(0, 120) };
+        } catch (e) { return { currency, link: false, message: e.message }; }
+    };
+    const results = [];
+    for (let i = 0; i < list.length; i += 5) results.push(...await Promise.all(list.slice(i, i + 5).map(check)));
+    return res.json({ success: true, results });
+});
+
 // XAMEPAY_CURRENCY_PROBE_V1: admin-only, read-only. For each CUR:CC pair, shows Flutterwave's live transfer fee, bank list size, mobile-money-like entries and the NGN rate. Moves no money.
 app.get('/api/admin/payout-currency-probe', async (req, res) => {
     if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
