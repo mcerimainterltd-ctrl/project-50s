@@ -15028,6 +15028,17 @@ app.get('/api/admin/collect-probe', async (req, res) => {
     return res.json({ success: true, results });
 });
 
+// XAMEPAY_RAILS_STATUS_V1: admin-only, read-only.
+app.get('/api/admin/rails-status', (req, res) => {
+    if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
+    const userId = String(req.query.userId || '').trim();
+    const all = Object.keys(XAMEPAY_PAYOUT_RAILS);
+    return res.json({ uptimeSec: Math.round(process.uptime()), liveSwitch: process.env.XAMEPAY_LIVE_RAILS || null,
+        totalRails: all.length, liveRails: all.filter(k => k.startsWith('LIVE_')).join(' '),
+        abroadAllowed: !!(xamepayAbroadOn() && xamepayAbroadAllowed(userId)),
+        openCountries: [...new Set(xamepayOpenRails(userId).map(r => r.country))].join(',') });
+});
+
 // XAMEPAY_CURRENCY_PROBE_V1: admin-only, read-only. For each CUR:CC pair, shows Flutterwave's live transfer fee, bank list size, mobile-money-like entries and the NGN rate. Moves no money.
 app.get('/api/admin/payout-currency-probe', async (req, res) => {
     if (!xamepayAdminOk(req)) return res.status(401).json({ success: false, message: 'Unauthorized.' });
