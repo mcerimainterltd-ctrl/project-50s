@@ -1957,6 +1957,8 @@ const XameTelNumber = mongoose.model('XameTelNumber', xameTelNumberSchema);
 
 
 // ── PSTN Rates (per minute in NGN) ───────────────────────────────────────
+// XAMETEL_SMS_GATE_V1: SMS stays off unless TWILIO_SMS_ENABLED=true, so adding Twilio keys for calling does not switch on XamePage SMS
+const smsClient = process.env.TWILIO_SMS_ENABLED === 'true' ? twilioClient : null;
 // XAMETEL_RATES_V1: NGN per minute = Twilio high-end USD x 1397 NGN/USD x 1.4 margin
 const PSTN_RATES = {
     'NG': { rate: 460,  label: 'Nigeria' },
@@ -5561,7 +5563,7 @@ app.post('/api/forgot-password/send-otp', async (req, res) => {
         if (user.suspended) return res.status(403).json({ success: false, message: 'Your account has been suspended. Please contact support.' });
 
         const emails = _fpResend ? [...new Set([user.extraSecurity?.email].filter(Boolean))] : [];
-        const phones = twilioClient ? [...new Set([user.extraSecurity?.phone, user.phone].filter(Boolean))] : [];
+        const phones = smsClient ? [...new Set([user.extraSecurity?.phone, user.phone].filter(Boolean))] : [];
         if (!emails.length && !phones.length) {
             return res.json({ success: false, noRecovery: true, message: 'No recovery email or phone is saved on this account, so a reset code cannot be sent. Please contact support.' });
         }
@@ -5681,7 +5683,7 @@ app.post('/api/auth/send-otp', async (req, res) => {
         }
 
         // Send OTP via Twilio SMS
-        if (twilioClient) {
+        if (smsClient) {
             await twilioClient.messages.create({
                 body: `Your XamePage verification code is: ${code}. Valid for 10 minutes.`,
                 from: process.env.TWILIO_PHONE_NUMBER,
@@ -5820,7 +5822,7 @@ app.post('/api/login', async (req, res) => {
                         </div>`
                     }));
                 }
-                if (user.extraSecurity.phone && twilioClient) {
+                if (user.extraSecurity.phone && smsClient) {
                     sendPromises.push(twilioClient.messages.create({
                         body: `Your XamePage login code is: ${code}. Expires in 10 minutes. Do not share.`,
                         from: process.env.TWILIO_PHONE_NUMBER,
@@ -5828,7 +5830,7 @@ app.post('/api/login', async (req, res) => {
                     }));
                 }
                 await Promise.allSettled(sendPromises);
-                const channels = [user.extraSecurity.email ? 'email' : '', user.extraSecurity.phone && twilioClient ? 'SMS' : ''].filter(Boolean).join(' and ');
+                const channels = [user.extraSecurity.email ? 'email' : '', user.extraSecurity.phone && smsClient ? 'SMS' : ''].filter(Boolean).join(' and ');
                 return res.json({ success: false, requiresOTP: true, message: `OTP sent via ${channels}.` });
             }
             // Verify OTP
@@ -10323,7 +10325,7 @@ app.post('/api/pstn/sms', async (req, res) => {
     try {
         const { userId, to, message } = req.body;
         if (!userId || !to || !message) return res.status(400).json({ success: false, message: 'Missing parameters' });
-        if (!twilioClient) return res.status(503).json({ success: false, message: 'SMS not available' });
+        if (!smsClient) return res.status(503).json({ success: false, message: 'SMS not available' });
         const credits = await CallCredits.findOne({ xameId: userId });
         const SMS_COST = 5; // 5 units per SMS
         if (!credits || credits.balance < SMS_COST) return res.status(400).json({ success: false, message: 'Insufficient call credits' });
