@@ -9801,7 +9801,7 @@ app.get('/api/admin/xametel/numbers', async (req, res) => {
 });
 
 app.patch('/api/admin/xametel/numbers/:id', async (req, res) => {
-    const { secret, status } = req.body;
+    const { secret, status, twilioSid } = req.body;
 
     if (secret !== process.env.ADMIN_SECRET) {
         return res.status(401).json({
@@ -9835,6 +9835,13 @@ app.patch('/api/admin/xametel/numbers/:id', async (req, res) => {
         }
 
         number.status = status;
+        // XAMETEL_POOL_SID_FIX_V1: allow correcting a mistyped twilioSid on an unassigned number
+        if (twilioSid !== undefined) {
+            if (!/^PN[0-9a-fA-F]{32}$/.test(String(twilioSid))) {
+                return res.status(400).json({ success: false, message: 'Invalid twilioSid' });
+            }
+            number.twilioSid = String(twilioSid);
+        }
         number.assignedXameId = null;
         number.currentCallSid = null;
         number.updatedAt = new Date();
