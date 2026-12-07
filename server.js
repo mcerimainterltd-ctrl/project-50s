@@ -9894,6 +9894,7 @@ app.get('/api/call-credits/rates', (req, res) => {
 app.get('/api/pstn/token/:userId', async (req, res) => {
     try {
         const { userId } = req.params;
+        walletAuthAudit(req, 'pstn-token', userId);
         const AccessToken = require('twilio').jwt.AccessToken;
         const VoiceGrant = AccessToken.VoiceGrant;
         const apiKey    = process.env.TWILIO_API_KEY;
@@ -9959,6 +9960,17 @@ async function releaseXameTelNumber(callSid, twilioFromSid = null) {
 }
 
 // ── PSTN Call API ─────────────────────────────────────────────────────────
+// XAMETEL_COUNTRY_V1: billing country is derived from the dialed number, never trusted from the request
+function xameTelCountryFromNumber(to) {
+    const n = String(to || '');
+    if (!/^\+[1-9]\d{6,14}$/.test(n)) return null;
+    if (n.startsWith('+234')) return 'NG';
+    if (n.startsWith('+233')) return 'GH';
+    if (n.startsWith('+254')) return 'KE';
+    if (n.startsWith('+1')) return 'US';
+    return null;
+}
+
 app.post('/api/pstn/call', async (req, res) => {
     let allocatedNumber = null;
     let callSid = null;
@@ -9967,7 +9979,9 @@ app.post('/api/pstn/call', async (req, res) => {
     let rate = 0;
 
     try {
-        const { userId, to, countryCode } = req.body;
+        const { userId, to } = req.body;
+        const countryCode = xameTelCountryFromNumber(to);
+        walletAuthAudit(req, 'pstn-call', userId);
 
         if (!userId || !to) {
             return res.status(400).json({
