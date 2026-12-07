@@ -1957,14 +1957,14 @@ const XameTelNumber = mongoose.model('XameTelNumber', xameTelNumberSchema);
 
 
 // ── PSTN Rates (per minute in NGN) ───────────────────────────────────────
+// XAMETEL_RATES_V1: NGN per minute = Twilio high-end USD x 1397 NGN/USD x 1.4 margin
 const PSTN_RATES = {
-    'NG': { rate: 12, label: 'Nigeria' },
-    'US': { rate: 8,  label: 'United States' },
-    'GB': { rate: 10, label: 'United Kingdom' },
-    'GH': { rate: 15, label: 'Ghana' },
-    'KE': { rate: 15, label: 'Kenya' },
-    'ZA': { rate: 12, label: 'South Africa' },
-    'default': { rate: 20, label: 'International' }
+    'NG': { rate: 460,  label: 'Nigeria' },
+    'US': { rate: 300,  label: 'United States' },
+    'CA': { rate: 300,  label: 'Canada' },
+    'GH': { rate: 1050, label: 'Ghana' },
+    'KE': { rate: 770,  label: 'Kenya' },
+    'default': { rate: 2500, label: 'International' }
 };
 
 // XAMEPAY_BVN_ENCRYPTION_V1: BVNs are encrypted at rest (AES-256-GCM) when BVN_ENCRYPTION_KEY is set.
