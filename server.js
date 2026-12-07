@@ -17025,7 +17025,8 @@ app.post('/api/wallet/transfer', async (req, res) => {
 
 app.get('/api/ice-servers', async (req, res) => {
     try {
-        if (!twilioClient) {
+        // XAMETEL_ICE_GATE_V1: Twilio TURN only when TWILIO_ICE_ENABLED=true
+        if (!twilioClient || process.env.TWILIO_ICE_ENABLED !== 'true') {
             return res.json({ iceServers: [
                 { urls: 'stun:stun.l.google.com:19302' },
                 { urls: 'stun:stun1.l.google.com:19302' }
