@@ -10160,6 +10160,90 @@ app.post('/api/pstn/call', async (req, res) => {
     }
 });
 
+// XAMETEL_VOICE_ROUTE_V1: TwiML App Voice URL for in-app (SDK) outgoing calls
+app.post('/api/pstn/voice', async (req, res) => {
+    const twiml = (inner) => {
+        res.set('Content-Type', 'text/xml');
+        return res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
+    };
+    let allocatedNumber = null;
+    let callSid = null;
+    let creditsDebited = false;
+    let historyPersisted = false;
+    let rate = 0;
+    let identity = '';
+
+    try {
+        const signature = req.get('X-Twilio-Signature');
+        const authToken = process.env.TWILIO_AUTH_TOKEN;
+        if (!signature || !authToken) return res.status(403).send('Forbidden');
+
+        const voiceUrl = `${process.env.SERVER_URL || 'https://app.xamepage.com'}/api/pstn/voice`;
+        if (!twilio.validateRequest(authToken, signature, voiceUrl, req.body)) {
+            return res.status(403).send('Forbidden');
+        }
+
+        callSid = req.body.CallSid;
+        identity = String(req.body.From || '').replace(/^client:/, '');
+        const to = String(req.body.To || '');
+        const countryCode = xameTelCountryFromNumber(to);
+        if (!callSid || !identity || !countryCode || !PSTN_RATES[countryCode]) {
+            return twiml('<Say>This number cannot be called.</Say><Hangup/>');
+        }
+
+        rate = PSTN_RATES[countryCode].rate;
+        const credits = await CallCredits.findOne({ xameId: identity });
+        if (!credits || credits.balance < rate) {
+            return twiml('<Say>Insufficient call credits.</Say><Hangup/>');
+        }
+        const timeLimit = Math.min(Math.floor(credits.balance / rate) * 60, 14400);
+
+        allocatedNumber = await acquireXameTelNumber(identity);
+        if (!allocatedNumber) {
+            return twiml('<Say>Calling is temporarily unavailable.</Say><Hangup/>');
+        }
+        const bound = await XameTelNumber.updateOne(
+            { _id: allocatedNumber._id, status: 'assigned', assignedXameId: identity },
+            { $set: { currentCallSid: callSid, lastUsedAt: new Date(), updatedAt: new Date() } }
+        );
+        if (bound.modifiedCount !== 1) throw new Error('Failed to bind XameTel number');
+
+        credits.balance -= rate;
+        credits.transactions.push({
+            id: require('uuid').v4(), type: 'debit', amount: -rate,
+            label: `PSTN call to ${to}`, ref: callSid, ts: new Date()
+        });
+        await credits.save();
+        creditsDebited = true;
+
+        await new CallHistory({
+            callId: callSid, callerId: identity, recipientId: to,
+            callType: 'voice', status: 'pending', type: 'pstn',
+            pstnCountryCode: countryCode,
+            twilioFromNumber: allocatedNumber.phoneNumber,
+            twilioFromSid: allocatedNumber.twilioSid
+        }).save();
+        historyPersisted = true;
+
+        return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeLimit}" answerOnBridge="true">${to}</Dial>`);
+    } catch (err) {
+        console.error('PSTN voice route error:', err.message);
+        if (creditsDebited && !historyPersisted) {
+            try {
+                await CallCredits.updateOne({ xameId: identity }, {
+                    $inc: { balance: rate },
+                    $push: { transactions: { id: require('uuid').v4(), type: 'recharge', amount: rate,
+                        label: `PSTN call rollback: ${callSid || 'unknown'}`, ref: `pstn-rollback:${callSid || Date.now()}`, ts: new Date() } }
+                });
+            } catch (_) {}
+        }
+        if (allocatedNumber) {
+            try { await releaseXameTelNumber(callSid, allocatedNumber.twilioSid); } catch (_) {}
+        }
+        return twiml('<Say>Call could not be placed.</Say><Hangup/>');
+    }
+});
+
 app.post('/api/pstn/twiml', (req, res) => {
     const to = req.body?.To || req.query?.to || '';
     res.set('Content-Type', 'text/xml');
