@@ -9636,7 +9636,8 @@ app.delete('/api/call-history/:userId', async (req, res) => {
 
 // ── Call Credits API ─────────────────────────────────────────────────────
 
-app.get('/api/call-credits/:userId', async (req, res) => {
+app.get('/api/call-credits/:userId', async (req, res, next) => {
+    if (req.params.userId === 'rates') return next(); // XAMETEL_RATES_ORDER_V1: let /api/call-credits/rates reach its own handler
     try {
         let credits = await CallCredits.findOne({ xameId: req.params.userId });
         if (!credits) credits = await CallCredits.create({ xameId: req.params.userId });
