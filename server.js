@@ -10193,7 +10193,7 @@ app.post('/api/pstn/voice', async (req, res) => {
 
         callSid = req.body.CallSid;
         identity = String(req.body.From || '').replace(/^client:/, '');
-        const to = String(req.body.To || '');
+        const to = String(req.body.To || '').replace(/^\+(234|233|254)0/, '+$1'); // XAMETEL_NORMALIZE_V1: drop the trunk 0 typed after the country code
         const countryCode = xameTelCountryFromNumber(to);
         if (!callSid || !identity || !countryCode || !PSTN_RATES[countryCode]) {
             return twiml('<Say>This number cannot be called.</Say><Hangup/>');
