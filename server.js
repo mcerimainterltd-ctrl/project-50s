@@ -9902,7 +9902,10 @@ app.get('/api/call-credits/rates', (req, res) => {
 app.get('/api/pstn/token/:userId', async (req, res) => {
     try {
         const { userId } = req.params;
-        walletAuthAudit(req, 'pstn-token', userId);
+        const sessionUser = await getAuthenticatedUserFromSession(req); // XAMETEL_SESSION_ENFORCE_V1
+        if (!sessionUser || String(sessionUser.xameId) !== String(userId)) {
+            return res.status(401).json({ success: false, message: 'Authentication required' });
+        }
         const AccessToken = require('twilio').jwt.AccessToken;
         const VoiceGrant = AccessToken.VoiceGrant;
         const apiKey    = process.env.TWILIO_API_KEY;
@@ -9989,7 +9992,10 @@ app.post('/api/pstn/call', async (req, res) => {
     try {
         const { userId, to } = req.body;
         const countryCode = xameTelCountryFromNumber(to);
-        walletAuthAudit(req, 'pstn-call', userId);
+        const sessionUser = await getAuthenticatedUserFromSession(req); // XAMETEL_SESSION_ENFORCE_V1
+        if (!sessionUser || String(sessionUser.xameId) !== String(userId)) {
+            return res.status(401).json({ success: false, message: 'Authentication required' });
+        }
 
         if (!userId || !to) {
             return res.status(400).json({
