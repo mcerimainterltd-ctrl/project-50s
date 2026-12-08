@@ -1959,6 +1959,8 @@ const XameTelNumber = mongoose.model('XameTelNumber', xameTelNumberSchema);
 // ── PSTN Rates (per minute in NGN) ───────────────────────────────────────
 // XAMETEL_SMS_GATE_V1: SMS stays off unless TWILIO_SMS_ENABLED=true, so adding Twilio keys for calling does not switch on XamePage SMS
 const smsClient = process.env.TWILIO_SMS_ENABLED === 'true' ? twilioClient : null;
+// XAMETEL_EST_COST_V1: estimated Twilio cost in NGN per started minute (USD rate x 1397 + app leg); check monthly against Twilio billing
+const XAMETEL_EST_COST = { NG: 334, GH: 749, KE: 555, US: 219, CA: 219 };
 // XAMETEL_RATES_V1: NGN per minute = Twilio high-end USD x 1397 NGN/USD x 1.4 margin
 const PSTN_RATES = {
     'NG': { rate: 460,  label: 'Nigeria' },
@@ -10393,6 +10395,13 @@ app.post('/api/pstn/status', async (req, res) => {
                 }
 
                 await credits.save({ session });
+                if (finalCost > 0) { // XAMETEL_REVENUE_V1: one platform-ledger entry per settled call (estimated Twilio cost)
+                    const mins = Math.ceil(duration / 60);
+                    const estCost = mins * (XAMETEL_EST_COST[history.pstnCountryCode] || 0);
+                    const isTest = String(process.env.XAMETEL_TEST_USER_IDS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(history.callerId));
+                    await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: isTest ? 'xametel_pstn_test' : 'xametel_pstn',
+                        amount: finalCost, flwFee: estCost, userFee: finalCost, ourMargin: finalCost - estCost, currency: 'NGN' }], { session });
+                }
             }
 
             history.duration = duration;
