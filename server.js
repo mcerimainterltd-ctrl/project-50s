@@ -10213,7 +10213,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         if (!credits || credits.balance < rate) {
             return twiml('<Say>Insufficient call credits.</Say><Hangup/>');
         }
-        const timeLimit = Math.min(Math.floor(credits.balance / rate) * 60, 14400);
+        const timeLimit = Math.min(Math.floor(credits.balance / rate) * 60, 14400, parseInt(process.env.XAMETEL_MAX_CALL_SECONDS || '14400', 10) || 14400); // XAMETEL_MAX_SECONDS_V1: optional cap
 
         allocatedNumber = await acquireXameTelNumber(identity);
         if (!allocatedNumber) {
