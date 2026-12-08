@@ -9638,6 +9638,7 @@ app.delete('/api/call-history/:userId', async (req, res) => {
 
 app.get('/api/call-credits/:userId', async (req, res, next) => {
     if (req.params.userId === 'rates') return next(); // XAMETEL_RATES_ORDER_V1: let /api/call-credits/rates reach its own handler
+    walletAuthAudit(req, 'credits-get', req.params.userId); // XAMETEL_CREDITS_AUDIT_V1
     try {
         let credits = await CallCredits.findOne({ xameId: req.params.userId });
         if (!credits) credits = await CallCredits.create({ xameId: req.params.userId });
@@ -9648,6 +9649,7 @@ app.get('/api/call-credits/:userId', async (req, res, next) => {
 app.post('/api/call-credits/topup', async (req, res) => {
     try {
         const { userId, amount } = req.body;
+        walletAuthAudit(req, 'credits-topup', userId); // XAMETEL_CREDITS_AUDIT_V1
         if (!userId || !amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid request' });
         // Deduct from wallet
         const wallet = await Wallet.findOne({ xameId: userId });
@@ -9668,6 +9670,7 @@ app.post('/api/call-credits/topup', async (req, res) => {
 app.post('/api/call-credits/recharge', async (req, res) => {
     try {
         const { userId, token } = req.body;
+        walletAuthAudit(req, 'credits-recharge', userId); // XAMETEL_CREDITS_AUDIT_V1
         if (!userId || !token) return res.status(400).json({ success: false, message: 'Invalid request' });
         const rt = await RechargeToken.findOne({ token: token.toUpperCase() });
         if (!rt) return res.status(400).json({ success: false, message: 'Invalid recharge token' });
