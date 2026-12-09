@@ -9983,10 +9983,11 @@ async function releaseXameTelNumber(callSid, twilioFromSid = null) {
 function xameTelCountryFromNumber(to) {
     const n = String(to || '');
     if (!/^\+[1-9]\d{6,14}$/.test(n)) return null;
-    if (n.startsWith('+234')) return 'NG';
-    if (n.startsWith('+233')) return 'GH';
-    if (n.startsWith('+254')) return 'KE';
-    if (n.startsWith('+1')) return 'US';
+    // XAMETEL_NUMBER_LENGTH_V1: reject malformed numbers before any billing
+    if (/^\+234\d{8,10}$/.test(n)) return 'NG';
+    if (/^\+233\d{9}$/.test(n)) return 'GH';
+    if (/^\+254\d{9}$/.test(n)) return 'KE';
+    if (/^\+1(?!900|976)[2-9]\d{2}[2-9]\d{6}$/.test(n)) return 'US';
     return null;
 }
 
