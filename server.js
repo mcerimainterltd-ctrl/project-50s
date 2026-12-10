@@ -10253,7 +10253,21 @@ app.post('/api/pstn/voice', async (req, res) => {
         }).save();
         historyPersisted = true;
 
-        return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeLimit}" answerOnBridge="true">${to}</Dial>`);
+        // XAMETEL_SIP_BRANCH_V1: Nigeria calls go via PacketExchange SIP when chosen in the app and fully configured; otherwise unchanged
+        if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
+            && process.env.XAMETEL_SIP_NG === 'true'
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+            const xe = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const sipDigits = to.replace(/^\+/, '');
+            const sipTarget = process.env.XAMETEL_SIP_NUMBER_FORMAT === 'plus' ? '+' + sipDigits : sipDigits;
+            const sipPort = process.env.XAMETEL_SIP_PORT || '5060';
+            const fbBase = process.env.SERVER_URL || 'https://app.xamepage.com';
+            const fbUrl = fbBase + '/api/pstn/voice-fallback?to=' + encodeURIComponent(to) + '&cid=' + encodeURIComponent(allocatedNumber.phoneNumber) + '&tl=' + timeLimit;
+            console.log('XAMETEL_SIP_BRANCH_V1 sip call=' + callSid);
+            return twiml('<Dial callerId="' + xe(allocatedNumber.phoneNumber) + '" timeLimit="' + timeLimit + '" answerOnBridge="true" action="' + xe(fbUrl) + '" method="POST"><Sip username="' + xe(process.env.XAMETEL_SIP_USER) + '" password="' + xe(process.env.XAMETEL_SIP_PASS) + '">sip:' + xe(sipTarget) + '@' + xe(process.env.XAMETEL_SIP_HOST) + ':' + xe(sipPort) + '</Sip></Dial>');
+        }
+        
+return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeLimit}" answerOnBridge="true">${to}</Dial>`);
     } catch (err) {
         console.error('PSTN voice route error:', err.message);
         if (creditsDebited && !historyPersisted) {
@@ -10269,6 +10283,35 @@ app.post('/api/pstn/voice', async (req, res) => {
             try { await releaseXameTelNumber(callSid, allocatedNumber.twilioSid); } catch (_) {}
         }
         return twiml('<Say>Call could not be placed.</Say><Hangup/>');
+    }
+});
+
+// XAMETEL_SIP_FALLBACK_V1: if the SIP route refuses a call (status failed), re-dial the same number through Twilio
+app.post('/api/pstn/voice-fallback', (req, res) => {
+    const twiml = (inner) => {
+        res.set('Content-Type', 'text/xml');
+        return res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
+    };
+    try {
+        const signature = req.get('X-Twilio-Signature');
+        const authToken = process.env.TWILIO_AUTH_TOKEN;
+        if (!signature || !authToken) return res.status(403).send('Forbidden');
+        const fbBase = process.env.SERVER_URL || 'https://app.xamepage.com';
+        if (!twilio.validateRequest(authToken, signature, fbBase + req.originalUrl, req.body)) {
+            return res.status(403).send('Forbidden');
+        }
+        const dialStatus = String(req.body.DialCallStatus || '');
+        const to = String(req.query.to || '');
+        const cid = String(req.query.cid || '');
+        const tl = parseInt(req.query.tl || '0', 10);
+        console.log('XAMETEL_SIP_FALLBACK_V1 status=' + dialStatus + ' call=' + String(req.body.CallSid || ''));
+        if (dialStatus !== 'failed' || !/^\+\d{8,15}$/.test(to) || !/^\+\d{8,15}$/.test(cid) || !(tl > 0 && tl <= 14400)) {
+            return twiml('<Hangup/>');
+        }
+        return twiml('<Dial callerId="' + cid + '" timeLimit="' + tl + '" answerOnBridge="true">' + to + '</Dial>');
+    } catch (err) {
+        console.error('SIP fallback error:', err.message);
+        return twiml('<Hangup/>');
     }
 });
 
