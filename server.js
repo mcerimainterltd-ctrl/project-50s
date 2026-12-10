@@ -9924,7 +9924,11 @@ app.get('/api/pstn/token/:userId', async (req, res) => {
             return res.status(503).json({ success: false, message: 'Voice SDK not configured' });
         }
         const token = new AccessToken(accountSid, apiKey, apiSecret, { identity: userId, ttl: 3600 });
-        const voiceGrant = new VoiceGrant({ outgoingApplicationSid: appSid, incomingAllow: false });
+        // XAMETEL_ROUTE_PARAM_V1: optional ?route=sip is passed to the TwiML App as Route (logging only for now)
+        const routeParam = String(req.query.route || '').toLowerCase() === 'sip' ? 'sip' : 'phone';
+        const voiceGrant = new VoiceGrant(routeParam === 'sip'
+            ? { outgoingApplicationSid: appSid, outgoingApplicationParams: { Route: 'sip' }, incomingAllow: false }
+            : { outgoingApplicationSid: appSid, incomingAllow: false });
         token.addGrant(voiceGrant);
         res.json({ success: true, token: token.toJwt() });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
@@ -10208,6 +10212,7 @@ app.post('/api/pstn/voice', async (req, res) => {
 
         callSid = req.body.CallSid;
         identity = String(req.body.From || '').replace(/^client:/, '');
+        console.log('XAMETEL_ROUTE_PARAM_V1 route=' + String(req.body.Route || '(none)') + ' call=' + callSid);
         const to = String(req.body.To || '').replace(/^\+(234|233|254)0/, '+$1'); // XAMETEL_NORMALIZE_V1: drop the trunk 0 typed after the country code
         const countryCode = xameTelCountryFromNumber(to);
         if (!callSid || !identity || !countryCode || !PSTN_RATES[countryCode]) {
