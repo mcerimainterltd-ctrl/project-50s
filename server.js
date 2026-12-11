@@ -10215,6 +10215,8 @@ app.post('/api/pstn/voice', async (req, res) => {
         console.log('XAMETEL_ROUTE_PARAM_V1 route=' + String(req.body.Route || '(none)') + ' call=' + callSid);
         const to = String(req.body.To || '').replace(/^\+(234|233|254)0/, '+$1'); // XAMETEL_NORMALIZE_V1: drop the trunk 0 typed after the country code
         const countryCode = xameTelCountryFromNumber(to);
+        // XAMETEL_SIP_DIAG_V1: why the SIP branch is or is not taken (booleans only, no secrets)
+        console.log('XAMETEL_SIP_DIAG_V1 route=' + String(req.body.Route || '') + ' country=' + countryCode + ' toPrefix=' + String(to).slice(0, 5) + ' ng=' + (process.env.XAMETEL_SIP_NG === 'true') + ' host=' + !!process.env.XAMETEL_SIP_HOST + ' user=' + !!process.env.XAMETEL_SIP_USER + ' pass=' + !!process.env.XAMETEL_SIP_PASS);
         if (!callSid || !identity || !countryCode || !PSTN_RATES[countryCode]) {
             return twiml('<Say>This number cannot be called.</Say><Hangup/>');
         }
