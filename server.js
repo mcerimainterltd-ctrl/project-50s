@@ -1961,6 +1961,22 @@ const XameTelNumber = mongoose.model('XameTelNumber', xameTelNumberSchema);
 const smsClient = process.env.TWILIO_SMS_ENABLED === 'true' ? twilioClient : null;
 // XAMETEL_EST_COST_V1: estimated Twilio cost in NGN per started minute (USD rate x 1397 + app leg); check monthly against Twilio billing
 const XAMETEL_EST_COST = { NG: 334, GH: 749, KE: 555, US: 219, CA: 219 };
+// XAMETEL_SIP_RATE_V1: admin-adjustable SIP price (NGN per started minute) and estimated carrier cost, kept in the database
+const xameTelSettingSchema = new mongoose.Schema({
+    key: { type: String, required: true, unique: true },
+    sipRateNG: { type: Number, default: null },
+    sipEstCostNG: { type: Number, default: null }
+}, { timestamps: true });
+const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
+async function getXameTelSip() {
+    const out = { rate: 220, est: 148 };
+    try {
+        const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
+        if (d && Number.isFinite(d.sipRateNG) && d.sipRateNG > 0) out.rate = d.sipRateNG;
+        if (d && Number.isFinite(d.sipEstCostNG) && d.sipEstCostNG >= 0) out.est = d.sipEstCostNG;
+    } catch (_) {}
+    return out;
+}
 // XAMETEL_RATES_V1: NGN per minute = Twilio high-end USD x 1397 NGN/USD x 1.4 margin
 const PSTN_RATES = {
     'NG': { rate: 460,  label: 'Nigeria' },
@@ -2105,6 +2121,9 @@ const callHistorySchema = new mongoose.Schema({
     pstnCountryCode: { type: String, default: null },
     twilioFromNumber: { type: String, default: null },
     twilioFromSid:    { type: String, default: null },
+    pstnRoute:   { type: String, default: null }, // XAMETEL_SIP_RATE_V1: 'sip' or 'phone'
+    pstnRate:    { type: Number, default: null },
+    pstnEstCost: { type: Number, default: null },
 
     cost:        { type: Number, default: 0 },
     seen:        { type: Boolean, default: false },
@@ -9903,7 +9922,10 @@ app.get('/api/admin/xametel/tokens', async (req, res) => {
 });
 
 app.get('/api/call-credits/rates', (req, res) => {
-    res.json({ success: true, rates: PSTN_RATES });
+    // XAMETEL_SIP_RATE_V1: sipRates tells the app what a SIP call costs, only while SIP is configured
+    const xtSipOn = process.env.XAMETEL_SIP_NG === 'true' && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
+    if (!xtSipOn) return res.json({ success: true, rates: PSTN_RATES });
+    getXameTelSip().then((sp) => res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate } })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
 });
 
 // ── Twilio Voice SDK Token ───────────────────────────────────────────────────
@@ -10222,6 +10244,15 @@ app.post('/api/pstn/voice', async (req, res) => {
         }
 
         rate = PSTN_RATES[countryCode].rate;
+        // XAMETEL_SIP_RATE_V1: SIP calls to Nigeria use the admin-set SIP rate
+        let useSip = false;
+        let sipEst = 0;
+        if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
+            && process.env.XAMETEL_SIP_NG === 'true'
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+            const sipCfg = await getXameTelSip();
+            if (sipCfg.rate > 0) { rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true; }
+        }
         const credits = await CallCredits.findOne({ xameId: identity });
         if (!credits || credits.balance < rate) {
             return twiml('<Say>Insufficient call credits.</Say><Hangup/>');
@@ -10247,7 +10278,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         creditsDebited = true;
 
         await new CallHistory({
-            callId: callSid, callerId: identity, recipientId: to,
+            callId: callSid, callerId: identity, recipientId: to, pstnRoute: useSip ? 'sip' : 'phone', pstnRate: useSip ? rate : null, pstnEstCost: useSip ? sipEst : null,
             callType: 'voice', status: 'pending', type: 'pstn',
             pstnCountryCode: countryCode,
             twilioFromNumber: allocatedNumber.phoneNumber,
@@ -10360,6 +10391,7 @@ app.post('/api/pstn/status', async (req, res) => {
         await session.withTransaction(async () => {
             const history = await CallHistory.findOne({ callId: callSid }).session(session);
             if (!history) throw new Error('Call not found');
+            const xtRateNow = (history.pstnRoute === 'sip' && history.pstnRate > 0) ? history.pstnRate : (PSTN_RATES[history.pstnCountryCode] || PSTN_RATES.default).rate; // XAMETEL_SIP_RATE_V1
 
             const settlementRef = `pstn-settlement:${callSid}`;
 
@@ -10374,7 +10406,7 @@ app.post('/api/pstn/status', async (req, res) => {
             const finalCost = failed || duration <= 0
                 ? 0
                 : Math.ceil(duration / 60) *
-                  (PSTN_RATES[history.pstnCountryCode] || PSTN_RATES.default).rate;
+                  xtRateNow;
 
             const credits = await CallCredits.findOne({
                 xameId: history.callerId
@@ -10414,7 +10446,7 @@ app.post('/api/pstn/status', async (req, res) => {
 
             if (!alreadySettled && history.cost <= 0 && history.status !== 'ended') {
                 const rate =
-                    (PSTN_RATES[history.pstnCountryCode] || PSTN_RATES.default).rate;
+                    xtRateNow;
                 const prepaid = rate;
                 const adjustment = finalCost - prepaid;
 
@@ -10451,7 +10483,7 @@ app.post('/api/pstn/status', async (req, res) => {
                 await credits.save({ session });
                 if (finalCost > 0) { // XAMETEL_REVENUE_V1: one platform-ledger entry per settled call (estimated Twilio cost)
                     const mins = Math.ceil(duration / 60);
-                    const estCost = mins * (XAMETEL_EST_COST[history.pstnCountryCode] || 0);
+                    const estCost = mins * ((history.pstnRoute === 'sip' && history.pstnEstCost != null) ? history.pstnEstCost : (XAMETEL_EST_COST[history.pstnCountryCode] || 0)); // XAMETEL_SIP_RATE_V1
                     const isTest = String(process.env.XAMETEL_TEST_USER_IDS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(history.callerId));
                     await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: isTest ? 'xametel_pstn_test' : 'xametel_pstn',
                         amount: finalCost, flwFee: estCost, userFee: finalCost, ourMargin: finalCost - estCost, currency: 'NGN' }], { session });
