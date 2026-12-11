@@ -471,6 +471,20 @@
       <div id="xt-msg" style="margin-top:10px"></div>
       <p style="font-size:12px;color:#6B7280;margin-top:8px">Tokens will be generated and downloaded as CSV for printing on scratch cards.</p>
     </div>
+        <div class="card">
+      <div class="sl">XAMETEL SIP SETTINGS (NIGERIA)</div>
+      <p style="font-size:12px;color:#6B7280;margin-bottom:8px">Uses the admin secret typed above. New calls use these values at once; a call keeps the price it started with.</p>
+      <div style="display:flex;gap:8px">
+        <div class="field" style="flex:1"><label class="label">SIP PRICE (NGN / started minute)</label><input type="number" id="xt-sip-rate" class="input" min="1" max="5000"></div>
+        <div class="field" style="flex:1"><label class="label">ESTIMATED COST (NGN / minute)</label><input type="number" id="xt-sip-est" class="input" min="0" max="5000"></div>
+      </div>
+      <div class="field"><label class="label">BLOCKED PREFIXES (digits, comma separated)</label><input type="text" id="xt-sip-block" class="input mono" placeholder="e.g. 234701,234702"></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-full" onclick="loadSipSettings()">Load current</button>
+        <button class="btn btn-primary btn-full" onclick="saveSipSettings()">Save</button>
+      </div>
+      <div id="xt-sip-msg" style="margin-top:10px;font-size:13px"></div>
+    </div>
     <div class="card">
       <div class="sl">TOKEN LIST</div>
       <div style="display:flex;gap:8px;margin-bottom:12px">
@@ -813,6 +827,47 @@ async function authenticateXameLive() {
 }
 
 // ── API ───────────────────────────────────────────────────────────────────────
+// XAMETEL_SIP_ADMIN_UI_V1: view and change the SIP price, estimated cost and blocked prefixes
+async function xtSipCall(method, body) {
+  const msg = document.getElementById('xt-sip-msg');
+  const secret = document.getElementById('xt-secret').value.trim();
+  if (!secret) { msg.textContent = 'Enter the admin secret in the box above first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xametel/sip-settings', {
+      method: method,
+      headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    return await res.json();
+  } catch (e) { msg.textContent = 'Request failed: ' + e.message; return null; }
+}
+function xtSipFill(r) {
+  document.getElementById('xt-sip-rate').value = r.settings.rate;
+  document.getElementById('xt-sip-est').value = r.settings.est;
+  document.getElementById('xt-sip-block').value = r.settings.block || '';
+}
+async function loadSipSettings() {
+  const msg = document.getElementById('xt-sip-msg');
+  const r = await xtSipCall('GET');
+  if (!r) return;
+  if (!r.success) { msg.textContent = r.message || 'Could not load settings.'; return; }
+  xtSipFill(r);
+  msg.textContent = 'Loaded. Phone number route price for Nigeria: NGN ' + r.phoneRate + '.';
+}
+async function saveSipSettings() {
+  const msg = document.getElementById('xt-sip-msg');
+  const rate = Number(document.getElementById('xt-sip-rate').value);
+  const est = Number(document.getElementById('xt-sip-est').value);
+  const block = document.getElementById('xt-sip-block').value.trim();
+  if (!(rate > 0)) { msg.textContent = 'Enter a SIP price above 0.'; return; }
+  if (!confirm('Save these SIP settings? New calls use them immediately.')) return;
+  const r = await xtSipCall('POST', { rate: rate, est: est, block: block });
+  if (!r) return;
+  if (!r.success) { msg.textContent = r.message || 'Save failed.'; return; }
+  xtSipFill(r);
+  msg.textContent = 'Saved.' + (r.warning ? ' Warning: ' + r.warning + '.' : '');
+}
+
 async function api(method, path, body) {
   try {
     const res = await fetch(SERVER + path, {
