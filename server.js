@@ -9929,6 +9929,49 @@ app.get('/api/admin/xametel/tokens', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// XAMETEL_SIP_ADMIN_V1: admin read/update of the SIP price, estimated cost and blocked prefixes
+function xtSipAdminOk(req, res) {
+    if (!process.env.ADMIN_SECRET || req.headers['x-admin-secret'] !== process.env.ADMIN_SECRET) {
+        res.status(401).json({ success: false, message: 'Unauthorized.' });
+        return false;
+    }
+    return true;
+}
+app.get('/api/admin/xametel/sip-settings', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const sp = await getXameTelSip();
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block }, phoneRate: PSTN_RATES.NG.rate });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+app.post('/api/admin/xametel/sip-settings', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const b = req.body || {};
+        const upd = {};
+        if (b.rate !== undefined) {
+            const r = Number(b.rate);
+            if (!Number.isFinite(r) || r <= 0 || r > 5000) return res.status(400).json({ success: false, message: 'Rate must be a number above 0 and at most 5000.' });
+            upd.sipRateNG = r;
+        }
+        if (b.est !== undefined) {
+            const e = Number(b.est);
+            if (!Number.isFinite(e) || e < 0 || e > 5000) return res.status(400).json({ success: false, message: 'Estimated cost must be a number from 0 to 5000.' });
+            upd.sipEstCostNG = e;
+        }
+        if (b.block !== undefined) {
+            const bl = String(b.block);
+            if (!/^[0-9+, ]*$/.test(bl) || bl.length > 500) return res.status(400).json({ success: false, message: 'Blocked prefixes: digits and commas only.' });
+            upd.sipBlockPrefixes = bl;
+        }
+        if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
+        await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
+        const sp = await getXameTelSip();
+        console.log('XAMETEL_SIP_ADMIN_V1 settings updated rate=' + sp.rate + ' est=' + sp.est + ' blockCount=' + String(sp.block).split(',').filter(x => x.trim()).length);
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
 app.get('/api/call-credits/rates', (req, res) => {
     // XAMETEL_SIP_RATE_V1: sipRates tells the app what a SIP call costs, only while SIP is configured
     const xtSipOn = process.env.XAMETEL_SIP_NG === 'true' && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
