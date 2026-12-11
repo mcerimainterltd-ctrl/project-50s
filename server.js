@@ -1965,21 +1965,23 @@ const XAMETEL_EST_COST = { NG: 334, GH: 749, KE: 555, US: 219, CA: 219 };
 const xameTelSettingSchema = new mongoose.Schema({
     key: { type: String, required: true, unique: true },
     sipRateNG: { type: Number, default: null },
-    sipEstCostNG: { type: Number, default: null }
+    sipEstCostNG: { type: Number, default: null },
+    sipBlockPrefixes: { type: String, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
-function xameTelSipBlocked(to) {
-    const list = String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || '').split(',').map(x => x.trim().replace(/^\+/, '')).filter(Boolean);
+function xameTelSipBlocked(to, listStr) {
+    const list = String(listStr != null ? listStr : (process.env.XAMETEL_SIP_BLOCK_PREFIXES || '')).split(',').map(x => x.trim().replace(/^\+/, '')).filter(Boolean);
     const digits = String(to || '').replace(/^\+/, '');
     return list.some(p => digits.startsWith(p));
 }
 async function getXameTelSip() {
-    const out = { rate: 220, est: 148 };
+    const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || '') };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d && Number.isFinite(d.sipRateNG) && d.sipRateNG > 0) out.rate = d.sipRateNG;
         if (d && Number.isFinite(d.sipEstCostNG) && d.sipEstCostNG >= 0) out.est = d.sipEstCostNG;
+        if (d && typeof d.sipBlockPrefixes === 'string') out.block = d.sipBlockPrefixes;
     } catch (_) {}
     return out;
 }
@@ -9931,7 +9933,7 @@ app.get('/api/call-credits/rates', (req, res) => {
     // XAMETEL_SIP_RATE_V1: sipRates tells the app what a SIP call costs, only while SIP is configured
     const xtSipOn = process.env.XAMETEL_SIP_NG === 'true' && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
     if (!xtSipOn) return res.json({ success: true, rates: PSTN_RATES });
-    getXameTelSip().then((sp) => res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate } })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
+    getXameTelSip().then((sp) => res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate }, sipBlock: sp.block })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
 });
 
 // ── Twilio Voice SDK Token ───────────────────────────────────────────────────
@@ -10255,8 +10257,9 @@ app.post('/api/pstn/voice', async (req, res) => {
         let sipEst = 0;
         if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
             && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS && !xameTelSipBlocked(to)) {
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
             const sipCfg = await getXameTelSip();
+            if (xameTelSipBlocked(to, sipCfg.block)) return twiml('<Say>SIP calling is not available for this number. Please choose Phone number.</Say><Hangup/>'); // XAMETEL_SIP_REFUSE_V1
             if (sipCfg.rate > 0) { rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true; }
         }
         const credits = await CallCredits.findOne({ xameId: identity });
@@ -10295,7 +10298,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         // XAMETEL_SIP_BRANCH_V1: Nigeria calls go via PacketExchange SIP when chosen in the app and fully configured; otherwise unchanged
         if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
             && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS && !xameTelSipBlocked(to)) {
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
             const xe = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             const sipDigits = to.replace(/^\+/, '');
             const sipTarget = process.env.XAMETEL_SIP_NUMBER_FORMAT === 'plus' ? '+' + sipDigits : sipDigits;
