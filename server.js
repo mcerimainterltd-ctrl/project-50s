@@ -1968,6 +1968,12 @@ const xameTelSettingSchema = new mongoose.Schema({
     sipEstCostNG: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
+// XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
+function xameTelSipBlocked(to) {
+    const list = String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || '').split(',').map(x => x.trim().replace(/^\+/, '')).filter(Boolean);
+    const digits = String(to || '').replace(/^\+/, '');
+    return list.some(p => digits.startsWith(p));
+}
 async function getXameTelSip() {
     const out = { rate: 220, est: 148 };
     try {
@@ -10249,7 +10255,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         let sipEst = 0;
         if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
             && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS && !xameTelSipBlocked(to)) {
             const sipCfg = await getXameTelSip();
             if (sipCfg.rate > 0) { rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true; }
         }
@@ -10289,7 +10295,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         // XAMETEL_SIP_BRANCH_V1: Nigeria calls go via PacketExchange SIP when chosen in the app and fully configured; otherwise unchanged
         if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
             && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS && !xameTelSipBlocked(to)) {
             const xe = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             const sipDigits = to.replace(/^\+/, '');
             const sipTarget = process.env.XAMETEL_SIP_NUMBER_FORMAT === 'plus' ? '+' + sipDigits : sipDigits;
