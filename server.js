@@ -1966,7 +1966,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     key: { type: String, required: true, unique: true },
     sipRateNG: { type: Number, default: null },
     sipEstCostNG: { type: Number, default: null },
-    sipBlockPrefixes: { type: String, default: null }
+    sipBlockPrefixes: { type: String, default: null },
+    sipEnabled: { type: Boolean, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -1976,12 +1977,13 @@ function xameTelSipBlocked(to, listStr) {
     return list.some(p => digits.startsWith(p));
 }
 async function getXameTelSip() {
-    const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || '') };
+    const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || ''), enabled: process.env.XAMETEL_SIP_NG === 'true' };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d && Number.isFinite(d.sipRateNG) && d.sipRateNG > 0) out.rate = d.sipRateNG;
         if (d && Number.isFinite(d.sipEstCostNG) && d.sipEstCostNG >= 0) out.est = d.sipEstCostNG;
         if (d && typeof d.sipBlockPrefixes === 'string') out.block = d.sipBlockPrefixes;
+        if (d && typeof d.sipEnabled === 'boolean') out.enabled = d.sipEnabled;
     } catch (_) {}
     return out;
 }
@@ -9941,7 +9943,7 @@ app.get('/api/admin/xametel/sip-settings', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
     try {
         const sp = await getXameTelSip();
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block }, phoneRate: PSTN_RATES.NG.rate });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled }, phoneRate: PSTN_RATES.NG.rate });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 app.post('/api/admin/xametel/sip-settings', async (req, res) => {
@@ -9964,19 +9966,23 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
             if (!/^[0-9+, ]*$/.test(bl) || bl.length > 500) return res.status(400).json({ success: false, message: 'Blocked prefixes: digits and commas only.' });
             upd.sipBlockPrefixes = bl;
         }
+        if (b.enabled !== undefined) {
+            if (typeof b.enabled !== 'boolean') return res.status(400).json({ success: false, message: 'Enabled must be true or false.' });
+            upd.sipEnabled = b.enabled;
+        }
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         const sp = await getXameTelSip();
         console.log('XAMETEL_SIP_ADMIN_V1 settings updated rate=' + sp.rate + ' est=' + sp.est + ' blockCount=' + String(sp.block).split(',').filter(x => x.trim()).length);
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
 app.get('/api/call-credits/rates', (req, res) => {
     // XAMETEL_SIP_RATE_V1: sipRates tells the app what a SIP call costs, only while SIP is configured
-    const xtSipOn = process.env.XAMETEL_SIP_NG === 'true' && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
-    if (!xtSipOn) return res.json({ success: true, rates: PSTN_RATES });
-    getXameTelSip().then((sp) => res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate }, sipBlock: sp.block })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
+    const xtSipCreds = process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
+    if (!xtSipCreds) return res.json({ success: true, rates: PSTN_RATES });
+    getXameTelSip().then((sp) => sp.enabled ? res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate }, sipBlock: sp.block }) : res.json({ success: true, rates: PSTN_RATES })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
 });
 
 // ── Twilio Voice SDK Token ───────────────────────────────────────────────────
@@ -10296,14 +10302,14 @@ app.post('/api/pstn/voice', async (req, res) => {
 
         rate = PSTN_RATES[countryCode].rate;
         // XAMETEL_SIP_RATE_V1: SIP calls to Nigeria use the admin-set SIP rate
-        let useSip = false;
+        let useSip = false; // XAMETEL_UK_PROVIDER_V1: Route=sip means the UK provider, honoured as UK or refused, never silently billed as US
         let sipEst = 0;
-        if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
-            && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+        if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG') {
             const sipCfg = await getXameTelSip();
-            if (xameTelSipBlocked(to, sipCfg.block)) return twiml('<Say>SIP calling is not available for this number. Please choose Phone number.</Say><Hangup/>'); // XAMETEL_SIP_REFUSE_V1
-            if (sipCfg.rate > 0) { rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true; }
+            const ukCreds = process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
+            if (!sipCfg.enabled || !ukCreds || !(sipCfg.rate > 0)) return twiml('<Say>UK calling is not available right now. Please choose US.</Say><Hangup/>');
+            if (xameTelSipBlocked(to, sipCfg.block)) return twiml('<Say>UK calling is not available for this number. Please choose US.</Say><Hangup/>');
+            rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true;
         }
         const credits = await CallCredits.findOne({ xameId: identity });
         if (!credits || credits.balance < rate) {
@@ -10338,10 +10344,8 @@ app.post('/api/pstn/voice', async (req, res) => {
         }).save();
         historyPersisted = true;
 
-        // XAMETEL_SIP_BRANCH_V1: Nigeria calls go via PacketExchange SIP when chosen in the app and fully configured; otherwise unchanged
-        if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG'
-            && process.env.XAMETEL_SIP_NG === 'true'
-            && process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS) {
+        // XAMETEL_SIP_BRANCH_V1: UK calls go via PacketExchange SIP (decided above by useSip); otherwise unchanged
+        if (useSip) {
             const xe = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             const sipDigits = to.replace(/^\+/, '');
             const sipTarget = process.env.XAMETEL_SIP_NUMBER_FORMAT === 'plus' ? '+' + sipDigits : sipDigits;
@@ -10393,7 +10397,7 @@ app.post('/api/pstn/voice-fallback', (req, res) => {
         if (dialStatus !== 'failed' || !/^\+\d{8,15}$/.test(to) || !/^\+\d{8,15}$/.test(cid) || !(tl > 0 && tl <= 14400)) {
             return twiml('<Hangup/>');
         }
-        return twiml('<Dial callerId="' + cid + '" timeLimit="' + tl + '" answerOnBridge="true">' + to + '</Dial>');
+        return twiml('<Hangup/>'); // XAMETEL_UK_NO_FALLBACK_V1: a refused UK call ends and is refunded, it never moves to Twilio
     } catch (err) {
         console.error('SIP fallback error:', err.message);
         return twiml('<Hangup/>');

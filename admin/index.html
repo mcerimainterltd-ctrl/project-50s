@@ -479,6 +479,7 @@
         <div class="field" style="flex:1"><label class="label">ESTIMATED COST (NGN / minute)</label><input type="number" id="xt-sip-est" class="input" min="0" max="5000"></div>
       </div>
       <div class="field"><label class="label">BLOCKED PREFIXES (digits, comma separated)</label><input type="text" id="xt-sip-block" class="input mono" placeholder="e.g. 234701,234702"></div>
+      <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xt-sip-enabled"> UK (PacketExchange) route enabled</label></div>
       <div style="display:flex;gap:8px">
         <button class="btn btn-full" onclick="loadSipSettings()">Load current</button>
         <button class="btn btn-primary btn-full" onclick="saveSipSettings()">Save</button>
@@ -845,6 +846,7 @@ function xtSipFill(r) {
   document.getElementById('xt-sip-rate').value = r.settings.rate;
   document.getElementById('xt-sip-est').value = r.settings.est;
   document.getElementById('xt-sip-block').value = r.settings.block || '';
+  document.getElementById('xt-sip-enabled').checked = !!r.settings.enabled;
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');
@@ -861,7 +863,7 @@ async function saveSipSettings() {
   const block = document.getElementById('xt-sip-block').value.trim();
   if (!(rate > 0)) { msg.textContent = 'Enter a SIP price above 0.'; return; }
   if (!confirm('Save these SIP settings? New calls use them immediately.')) return;
-  const r = await xtSipCall('POST', { rate: rate, est: est, block: block });
+  const r = await xtSipCall('POST', { rate: rate, est: est, block: block, enabled: document.getElementById('xt-sip-enabled').checked });
   if (!r) return;
   if (!r.success) { msg.textContent = r.message || 'Save failed.'; return; }
   xtSipFill(r);
