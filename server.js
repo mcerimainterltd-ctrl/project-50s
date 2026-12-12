@@ -10541,7 +10541,7 @@ app.post('/api/pstn/status', async (req, res) => {
                     const mins = Math.ceil(duration / 60);
                     const estCost = mins * ((history.pstnRoute === 'sip' && history.pstnEstCost != null) ? history.pstnEstCost : (XAMETEL_EST_COST[history.pstnCountryCode] || 0)); // XAMETEL_SIP_RATE_V1
                     const isTest = String(process.env.XAMETEL_TEST_USER_IDS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(history.callerId));
-                    await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: isTest ? 'xametel_pstn_test' : 'xametel_pstn',
+                    await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: (isTest ? 'xametel_pstn_test' : 'xametel_pstn') + (history.pstnRoute === 'sip' ? '_uk' : ''), /* XAMETEL_LEDGER_ROUTE_V1 */
                         amount: finalCost, flwFee: estCost, userFee: finalCost, ourMargin: finalCost - estCost, currency: 'NGN' }], { session });
                     if (!isTest && estCost > 0 && finalCost - estCost > 0 && process.env.XAMETEL_PLATFORM_CREDIT === 'true') { // XAMETEL_PLATFORM_CREDIT_V1: margin credited to the platform wallet in the same transaction
                         const marginNow = finalCost - estCost;
