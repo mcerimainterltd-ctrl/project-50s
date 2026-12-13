@@ -1967,7 +1967,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     sipRateNG: { type: Number, default: null },
     sipEstCostNG: { type: Number, default: null },
     sipBlockPrefixes: { type: String, default: null },
-    sipEnabled: { type: Boolean, default: null }
+    sipEnabled: { type: Boolean, default: null },
+    usRates: { type: mongoose.Schema.Types.Mixed }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -1976,6 +1977,18 @@ function xameTelSipBlocked(to, listStr) {
     const digits = String(to || '').replace(/^\+/, '');
     return list.some(p => digits.startsWith(p));
 }
+// XAMETEL_US_RATES_V1: admin-adjustable prices for the US (Twilio) route, the built-in table is the default
+async function getXameTelRates() {
+    const out = {};
+    for (const k of Object.keys(PSTN_RATES)) out[k] = Object.assign({}, PSTN_RATES[k]);
+    try {
+        const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
+        const o = d && d.usRates && typeof d.usRates === 'object' ? d.usRates : null;
+        if (o) for (const k of Object.keys(out)) { const v = Number(o[k]); if (Number.isFinite(v) && v > 0 && v <= 50000) out[k].rate = v; }
+    } catch (_) {}
+    return out;
+}
+async function getXameTelUsMap() { const r = await getXameTelRates(); const m = {}; for (const k of Object.keys(r)) m[k] = r[k].rate; return m; }
 async function getXameTelSip() {
     const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || ''), enabled: process.env.XAMETEL_SIP_NG === 'true' };
     try {
@@ -9943,7 +9956,7 @@ app.get('/api/admin/xametel/sip-settings', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
     try {
         const sp = await getXameTelSip();
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled }, phoneRate: PSTN_RATES.NG.rate });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap() }, phoneRate: (await getXameTelRates()).NG.rate });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 app.post('/api/admin/xametel/sip-settings', async (req, res) => {
@@ -9970,19 +9983,33 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
             if (typeof b.enabled !== 'boolean') return res.status(400).json({ success: false, message: 'Enabled must be true or false.' });
             upd.sipEnabled = b.enabled;
         }
+        if (b.us !== undefined) {
+            if (!b.us || typeof b.us !== 'object') return res.status(400).json({ success: false, message: 'US prices must be an object.' });
+            for (const k of Object.keys(b.us)) {
+                if (!Object.prototype.hasOwnProperty.call(PSTN_RATES, k)) return res.status(400).json({ success: false, message: 'Unknown country code: ' + k });
+                const v = Number(b.us[k]);
+                if (!Number.isFinite(v) || v <= 0 || v > 50000) return res.status(400).json({ success: false, message: 'Price for ' + k + ' must be above 0 and at most 50000.' });
+                upd['usRates.' + k] = v;
+            }
+        }
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         const sp = await getXameTelSip();
         console.log('XAMETEL_SIP_ADMIN_V1 settings updated rate=' + sp.rate + ' est=' + sp.est + ' blockCount=' + String(sp.block).split(',').filter(x => x.trim()).length);
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap() }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-app.get('/api/call-credits/rates', (req, res) => {
-    // XAMETEL_SIP_RATE_V1: sipRates tells the app what a SIP call costs, only while SIP is configured
-    const xtSipCreds = process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
-    if (!xtSipCreds) return res.json({ success: true, rates: PSTN_RATES });
-    getXameTelSip().then((sp) => sp.enabled ? res.json({ success: true, rates: PSTN_RATES, sipRates: { NG: sp.rate }, sipBlock: sp.block }) : res.json({ success: true, rates: PSTN_RATES })).catch(() => res.json({ success: true, rates: PSTN_RATES }));
+app.get('/api/call-credits/rates', async (req, res) => {
+    // XAMETEL_US_RATES_V1: prices come from the Admin Console values, falling back to the built-in table
+    try {
+        const rates = await getXameTelRates();
+        const xtSipCreds = process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
+        if (!xtSipCreds) return res.json({ success: true, rates });
+        const sp = await getXameTelSip();
+        if (!sp.enabled) return res.json({ success: true, rates });
+        return res.json({ success: true, rates, sipRates: { NG: sp.rate }, sipBlock: sp.block });
+    } catch (e) { return res.json({ success: true, rates: PSTN_RATES }); }
 });
 
 // ── Twilio Voice SDK Token ───────────────────────────────────────────────────
@@ -10300,7 +10327,7 @@ app.post('/api/pstn/voice', async (req, res) => {
             return twiml('<Say>This number cannot be called.</Say><Hangup/>');
         }
 
-        rate = PSTN_RATES[countryCode].rate;
+        rate = (await getXameTelRates())[countryCode].rate; // XAMETEL_US_RATES_V1
         // XAMETEL_SIP_RATE_V1: SIP calls to Nigeria use the admin-set SIP rate
         let useSip = false; // XAMETEL_UK_PROVIDER_V1: Route=sip means the UK provider, honoured as UK or refused, never silently billed as US
         let sipEst = 0;
@@ -10336,7 +10363,7 @@ app.post('/api/pstn/voice', async (req, res) => {
         creditsDebited = true;
 
         await new CallHistory({
-            callId: callSid, callerId: identity, recipientId: to, pstnRoute: useSip ? 'sip' : 'phone', pstnRate: useSip ? rate : null, pstnEstCost: useSip ? sipEst : null,
+            callId: callSid, callerId: identity, recipientId: to, pstnRoute: useSip ? 'sip' : 'phone', pstnRate: rate, pstnEstCost: useSip ? sipEst : null,
             callType: 'voice', status: 'pending', type: 'pstn',
             pstnCountryCode: countryCode,
             twilioFromNumber: allocatedNumber.phoneNumber,
@@ -10447,7 +10474,7 @@ app.post('/api/pstn/status', async (req, res) => {
         await session.withTransaction(async () => {
             const history = await CallHistory.findOne({ callId: callSid }).session(session);
             if (!history) throw new Error('Call not found');
-            const xtRateNow = (history.pstnRoute === 'sip' && history.pstnRate > 0) ? history.pstnRate : (PSTN_RATES[history.pstnCountryCode] || PSTN_RATES.default).rate; // XAMETEL_SIP_RATE_V1
+            const xtRateNow = (history.pstnRate > 0) ? history.pstnRate : (PSTN_RATES[history.pstnCountryCode] || PSTN_RATES.default).rate; // XAMETEL_SIP_RATE_V1
 
             const settlementRef = `pstn-settlement:${callSid}`;
 

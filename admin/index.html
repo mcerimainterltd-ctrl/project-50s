@@ -480,6 +480,8 @@
       </div>
       <div class="field"><label class="label">BLOCKED PREFIXES (digits, comma separated)</label><input type="text" id="xt-sip-block" class="input mono" placeholder="e.g. 234701,234702"></div>
       <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xt-sip-enabled"> UK (PacketExchange) route enabled</label></div>
+      <div class="sl" style="margin-top:6px">US ROUTE PRICES (NGN / started minute)</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><div class="field" style="flex:1;min-width:90px"><label class="label">NG</label><input type="number" id="xt-us-NG" class="input" min="1" max="50000"></div><div class="field" style="flex:1;min-width:90px"><label class="label">US</label><input type="number" id="xt-us-US" class="input" min="1" max="50000"></div><div class="field" style="flex:1;min-width:90px"><label class="label">CA</label><input type="number" id="xt-us-CA" class="input" min="1" max="50000"></div><div class="field" style="flex:1;min-width:90px"><label class="label">GH</label><input type="number" id="xt-us-GH" class="input" min="1" max="50000"></div><div class="field" style="flex:1;min-width:90px"><label class="label">KE</label><input type="number" id="xt-us-KE" class="input" min="1" max="50000"></div><div class="field" style="flex:1;min-width:90px"><label class="label">default</label><input type="number" id="xt-us-default" class="input" min="1" max="50000"></div></div>
       <div style="display:flex;gap:8px">
         <button class="btn btn-full" onclick="loadSipSettings()">Load current</button>
         <button class="btn btn-primary btn-full" onclick="saveSipSettings()">Save</button>
@@ -847,6 +849,8 @@ function xtSipFill(r) {
   document.getElementById('xt-sip-est').value = r.settings.est;
   document.getElementById('xt-sip-block').value = r.settings.block || '';
   document.getElementById('xt-sip-enabled').checked = !!r.settings.enabled;
+  const usv = r.settings.us || {};
+  ['NG','US','CA','GH','KE','default'].forEach(function (k) { const el = document.getElementById('xt-us-' + k); if (el && usv[k] != null) el.value = usv[k]; });
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');
@@ -863,7 +867,9 @@ async function saveSipSettings() {
   const block = document.getElementById('xt-sip-block').value.trim();
   if (!(rate > 0)) { msg.textContent = 'Enter a SIP price above 0.'; return; }
   if (!confirm('Save these SIP settings? New calls use them immediately.')) return;
-  const r = await xtSipCall('POST', { rate: rate, est: est, block: block, enabled: document.getElementById('xt-sip-enabled').checked });
+  const us = {};
+  ['NG','US','CA','GH','KE','default'].forEach(function (k) { const v = Number(document.getElementById('xt-us-' + k).value); if (v > 0) us[k] = v; });
+  const r = await xtSipCall('POST', { rate: rate, est: est, block: block, enabled: document.getElementById('xt-sip-enabled').checked, us: us });
   if (!r) return;
   if (!r.success) { msg.textContent = r.message || 'Save failed.'; return; }
   xtSipFill(r);
