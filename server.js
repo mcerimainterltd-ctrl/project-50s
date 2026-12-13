@@ -1968,7 +1968,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     sipEstCostNG: { type: Number, default: null },
     sipBlockPrefixes: { type: String, default: null },
     sipEnabled: { type: Boolean, default: null },
-    usRates: { type: mongoose.Schema.Types.Mixed }
+    usRates: { type: mongoose.Schema.Types.Mixed },
+    testUserIds: { type: String, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -1989,14 +1990,21 @@ async function getXameTelRates() {
     return out;
 }
 async function getXameTelUsMap() { const r = await getXameTelRates(); const m = {}; for (const k of Object.keys(r)) m[k] = r[k].rate; return m; }
+// XAMETEL_TEST_IDS_V1: test accounts kept in the database (Admin Console), merged with the XAMETEL_TEST_USER_IDS variable
+async function getXameTelTestIds() {
+    let db = '';
+    try { const d = await XameTelSetting.findOne({ key: 'sip' }).lean(); if (d && typeof d.testUserIds === 'string') db = d.testUserIds; } catch (_) {}
+    return (db + ',' + String(process.env.XAMETEL_TEST_USER_IDS || '')).split(',').map(x => x.trim()).filter(Boolean);
+}
 async function getXameTelSip() {
-    const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || ''), enabled: process.env.XAMETEL_SIP_NG === 'true' };
+    const out = { rate: 220, est: 148, block: String(process.env.XAMETEL_SIP_BLOCK_PREFIXES || ''), enabled: process.env.XAMETEL_SIP_NG === 'true', test: '' };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d && Number.isFinite(d.sipRateNG) && d.sipRateNG > 0) out.rate = d.sipRateNG;
         if (d && Number.isFinite(d.sipEstCostNG) && d.sipEstCostNG >= 0) out.est = d.sipEstCostNG;
         if (d && typeof d.sipBlockPrefixes === 'string') out.block = d.sipBlockPrefixes;
         if (d && typeof d.sipEnabled === 'boolean') out.enabled = d.sipEnabled;
+        if (d && typeof d.testUserIds === 'string') out.test = d.testUserIds;
     } catch (_) {}
     return out;
 }
@@ -9956,7 +9964,7 @@ app.get('/api/admin/xametel/sip-settings', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
     try {
         const sp = await getXameTelSip();
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap() }, phoneRate: (await getXameTelRates()).NG.rate });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap(), testIds: sp.test }, phoneRate: (await getXameTelRates()).NG.rate });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 app.post('/api/admin/xametel/sip-settings', async (req, res) => {
@@ -9983,6 +9991,11 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
             if (typeof b.enabled !== 'boolean') return res.status(400).json({ success: false, message: 'Enabled must be true or false.' });
             upd.sipEnabled = b.enabled;
         }
+        if (b.testIds !== undefined) {
+            const ti = String(b.testIds);
+            if (!/^[A-Za-z0-9_, -]*$/.test(ti) || ti.length > 1000) return res.status(400).json({ success: false, message: 'Test account IDs: letters, digits and commas only.' });
+            upd.testUserIds = ti;
+        }
         if (b.us !== undefined) {
             if (!b.us || typeof b.us !== 'object') return res.status(400).json({ success: false, message: 'US prices must be an object.' });
             for (const k of Object.keys(b.us)) {
@@ -9996,7 +10009,7 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         const sp = await getXameTelSip();
         console.log('XAMETEL_SIP_ADMIN_V1 settings updated rate=' + sp.rate + ' est=' + sp.est + ' blockCount=' + String(sp.block).split(',').filter(x => x.trim()).length);
-        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap() }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
+        res.json({ success: true, settings: { rate: sp.rate, est: sp.est, block: sp.block, enabled: sp.enabled, us: await getXameTelUsMap(), testIds: sp.test }, warning: sp.rate < sp.est ? 'SIP price is below the estimated cost' : null });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
@@ -10567,7 +10580,7 @@ app.post('/api/pstn/status', async (req, res) => {
                 if (finalCost > 0) { // XAMETEL_REVENUE_V1: one platform-ledger entry per settled call (estimated Twilio cost)
                     const mins = Math.ceil(duration / 60);
                     const estCost = mins * ((history.pstnRoute === 'sip' && history.pstnEstCost != null) ? history.pstnEstCost : (XAMETEL_EST_COST[history.pstnCountryCode] || 0)); // XAMETEL_SIP_RATE_V1
-                    const isTest = String(process.env.XAMETEL_TEST_USER_IDS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(history.callerId));
+                    const isTest = (await getXameTelTestIds()).includes(String(history.callerId)); // XAMETEL_TEST_IDS_V1
                     await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: (isTest ? 'xametel_pstn_test' : 'xametel_pstn') + (history.pstnRoute === 'sip' ? '_uk' : ''), /* XAMETEL_LEDGER_ROUTE_V1 */
                         amount: finalCost, flwFee: estCost, userFee: finalCost, ourMargin: finalCost - estCost, currency: 'NGN' }], { session });
                     if (!isTest && estCost > 0 && finalCost - estCost > 0 && process.env.XAMETEL_PLATFORM_CREDIT === 'true') { // XAMETEL_PLATFORM_CREDIT_V1: margin credited to the platform wallet in the same transaction
