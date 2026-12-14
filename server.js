@@ -8879,6 +8879,7 @@ io.on('connection', (socket) => {
 // Used by the Android messaging presence service when the
 // Flutter Activity/process is removed from Recents.
 // ============================================================
+const presenceHbLast = new Map(); // PRESENCE_HB_V1
 app.post('/api/presence/heartbeat', async (req, res) => {
     try {
         const token = typeof req.body?.token === 'string'
@@ -8893,6 +8894,7 @@ app.post('/api/presence/heartbeat', async (req, res) => {
         }
 
         if (nativePresenceRevokedTokens.has(token)) {
+            console.log('[PRESENCE_HB_V1] 401 revoked session');
             return res.status(401).json({
                 success: false,
                 message: 'Session revoked.'
@@ -8904,6 +8906,7 @@ app.post('/api/presence/heartbeat', async (req, res) => {
         }).select('xameId');
 
         if (!user) {
+            console.log('[PRESENCE_HB_V1] 401 invalid session');
             return res.status(401).json({
                 success: false,
                 message: 'Invalid session.'
@@ -8930,6 +8933,9 @@ app.post('/api/presence/heartbeat', async (req, res) => {
             });
         }
 
+        // PRESENCE_HB_V1: log each native heartbeat with the gap since this user's previous one (logging only)
+        { const now = Date.now(); const prev = presenceHbLast.get(id); presenceHbLast.set(id, now);
+          console.log('[PRESENCE_HB_V1] ' + id + ' gap=' + (prev ? Math.round((now - prev) / 1000) + 's' : 'first') + ' wasOnline=' + onlineUsers.has(id)); }
         onlineUsers.add(id);
         onlineUserTimestamps.set(id, Date.now());
 
