@@ -1984,7 +1984,9 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalPriceGB: { type: Number, default: null },
     personalUkEnabled: { type: Boolean, default: null },
     personalGraceDays: { type: Number, default: null },
-    personalRetries: { type: Number, default: null }
+    personalRetries: { type: Number, default: null },
+    personalEnabled: { type: Boolean, default: null }, // XAMETEL_PERSONAL_ADMIN_V1
+    personalPublic: { type: Boolean, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10036,6 +10038,110 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
+function xtPersonalSettingsOut(cfg) {
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries };
+}
+app.get('/api/admin/xametel/personal', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const cfg = await getXameTelPersonalCfg();
+        const lines = await XameTelNumber.find({ status: { $in: ['owned', 'pending'] } })
+            .select('phoneNumber countryCode status ownerXameId ownedSince renewsAt graceUntil failCount degraded ownerPriceNgn')
+            .sort({ ownedSince: -1 }).limit(500).lean();
+        res.json({ success: true, settings: xtPersonalSettingsOut(cfg), lines });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+app.post('/api/admin/xametel/personal', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const b = req.body || {};
+        const upd = {};
+        const bool = (k, f) => { if (b[k] === undefined) return true; if (typeof b[k] !== 'boolean') return false; upd[f] = b[k]; return true; };
+        const num = (k, f, lo, hi) => {
+            if (b[k] === undefined || b[k] === null || b[k] === '') return true;
+            const v = Number(b[k]); if (!Number.isFinite(v) || v < lo || v > hi) return false; upd[f] = Math.floor(v); return true;
+        };
+        if (!bool('enabled', 'personalEnabled') || !bool('public', 'personalPublic') || !bool('ukEnabled', 'personalUkEnabled')) {
+            return res.status(400).json({ success: false, message: 'Switches must be true or false.' });
+        }
+        if (!num('priceUS', 'personalPriceUS', 1, 1000000) || !num('priceGB', 'personalPriceGB', 1, 1000000)) {
+            return res.status(400).json({ success: false, message: 'Prices must be from 1 to 1,000,000 NGN.' });
+        }
+        if (!num('graceDays', 'personalGraceDays', 1, 30)) return res.status(400).json({ success: false, message: 'Grace days must be from 1 to 30.' });
+        if (!num('retries', 'personalRetries', 0, 2)) return res.status(400).json({ success: false, message: 'Retries must be 0, 1 or 2.' });
+        if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
+        await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
+        await refreshXameTelPersonalSwitch();
+        const cfg = await getXameTelPersonalCfg();
+        console.log('XAMETEL_PERSONAL_ADMIN_V1 settings updated enabled=' + cfg.enabled + ' public=' + cfg.public + ' priceUS=' + cfg.priceUS + ' retries=' + cfg.retries);
+        res.json({ success: true, settings: xtPersonalSettingsOut(cfg) });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+app.post('/api/admin/xametel/personal/line', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const phone = String((req.body || {}).phoneNumber || '');
+        const action = String((req.body || {}).action || '');
+        if (!/^\+\d{8,15}$/.test(phone)) return res.status(400).json({ success: false, message: 'Invalid number.' });
+        const line = await XameTelNumber.findOne({ phoneNumber: phone, status: { $in: ['owned', 'pending'] } });
+        if (!line) return res.status(404).json({ success: false, message: 'Line not found.' });
+        if (action === 'clear-degraded') {
+            await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: false, failCount: 0, updatedAt: new Date() } });
+            console.log('XAMETEL_PERSONAL_ADMIN_V1 cleared degraded ' + phone);
+            return res.json({ success: true });
+        }
+        if (action === 'release') {
+            if (!twilioClient) return res.status(503).json({ success: false, message: 'Twilio is not configured.' });
+            try { await twilioClient.incomingPhoneNumbers(line.twilioSid).remove(); }
+            catch (e) { if (e.status !== 404) throw e; }
+            await XameTelNumber.updateOne({ _id: line._id },
+                { $set: { status: 'retired', phoneNumber: line.phoneNumber + '#released-' + Date.now(), updatedAt: new Date() } });
+            console.log('XAMETEL_PERSONAL_ADMIN_V1 released ' + phone + ' (admin)');
+            return res.json({ success: true });
+        }
+        return res.status(400).json({ success: false, message: 'Unknown action.' });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+// XAMETEL_CONFIG_V1: what the app needs to draw XameTel options; the server decides, the app displays
+app.get('/api/xametel/config', async (req, res) => {
+    try {
+        const u = await getAuthenticatedUserFromSession(req).catch(() => null);
+        const cfg = await getXameTelPersonalCfg();
+        const xameId = u ? String(u.xameId) : '';
+        const allowed = !!u && cfg.enabled && !!twilioClient && (cfg.public || (await getXameTelTestIds()).includes(xameId));
+        const owns = u && cfg.enabled
+            ? await XameTelNumber.find({ ownerXameId: xameId, status: { $in: ['owned', 'pending'] } })
+                .select('phoneNumber countryCode status renewsAt graceUntil degraded').lean()
+            : [];
+        res.json({
+            success: true,
+            version: 1,
+            callerId: {
+                choices: [
+                    { value: 'general', label: 'General', available: true, hint: '' },
+                    { value: 'personal', label: 'Personal', available: cfg.enabled, hint: cfg.enabled ? '' : 'Not available yet' }
+                ]
+            },
+            personal: {
+                enabled: cfg.enabled,
+                canBuy: allowed,
+                owns,
+                graceDays: cfg.graceDays,
+                countries: [
+                    { code: 'US', label: 'United States', price: cfg.priceUS, available: allowed && cfg.priceUS > 0, needsIdentity: false, hint: '' },
+                    { code: 'GB', label: 'United Kingdom', price: cfg.priceGB, available: false, needsIdentity: true, hint: 'Coming soon' }
+                ]
+            },
+            messages: {
+                noPersonal: "You don't have a personal number yet. Purchase one.",
+                personalUnavailable: 'Personal number unavailable, please switch to general number to complete your calls.'
+            }
+        });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
 app.get('/api/call-credits/rates', async (req, res) => {
     // XAMETEL_US_RATES_V1: prices come from the Admin Console values, falling back to the built-in table
     try {
@@ -10060,6 +10166,7 @@ async function getXameTelPersonalCfg() {
             if (d.personalPriceUS > 0) out.priceUS = d.personalPriceUS;
             if (d.personalPriceGB > 0) out.priceGB = d.personalPriceGB;
             if (typeof d.personalUkEnabled === 'boolean') out.ukEnabled = d.personalUkEnabled;
+            if (typeof d.personalPublic === 'boolean') out.public = d.personalPublic; // XAMETEL_PERSONAL_ADMIN_V1
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
             if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
@@ -10229,7 +10336,18 @@ app.get('/api/pstn/token/:userId', async (req, res) => {
 
 // ── XameTel number-pool allocation ─────────────────────────────────────────
 // XAMETEL_PERSONAL_V1: personal lines are off unless XAMETEL_PERSONAL_ENABLED=true
-function xameTelPersonalEnabled() { return process.env.XAMETEL_PERSONAL_ENABLED === 'true'; }
+// XAMETEL_PERSONAL_ADMIN_V1: the Admin Console switch (cached, refreshed every minute) overrides XAMETEL_PERSONAL_ENABLED
+let _xtPersonalOn = null;
+function xameTelPersonalEnabled() { return _xtPersonalOn !== null ? _xtPersonalOn : process.env.XAMETEL_PERSONAL_ENABLED === 'true'; }
+async function refreshXameTelPersonalSwitch() {
+    if (mongoose.connection.readyState !== 1) return;
+    try {
+        const d = await XameTelSetting.findOne({ key: 'sip' }).select('personalEnabled').lean();
+        _xtPersonalOn = d && typeof d.personalEnabled === 'boolean' ? d.personalEnabled : null;
+    } catch (_) {}
+}
+setInterval(() => { refreshXameTelPersonalSwitch(); }, 60 * 1000).unref();
+setTimeout(() => { refreshXameTelPersonalSwitch(); }, 5000).unref();
 async function getXameTelPersonalNumber(xameId) {
     if (!xameTelPersonalEnabled() || !xameId) return null;
     return XameTelNumber.findOne({ status: 'owned', ownerXameId: String(xameId), degraded: { $ne: true }, 'capabilities.voice': true })
