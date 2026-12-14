@@ -5313,7 +5313,8 @@ async function getLastInteractionDetails(userId, partnerId) {
                 { callerId: userId,    recipientId: partnerId },
                 { callerId: partnerId, recipientId: userId }
             ],
-            status: { $in: ['accepted', 'ended', 'rejected', 'missed'] }
+            status: { $in: ['accepted', 'ended', 'rejected', 'missed'] },
+            type: { $ne: 'pstn' } // CHATLIST_NO_PSTN_V1
         }).sort({ createdAt: -1 }).select('createdAt status callerId')
     ]);
 
@@ -5343,8 +5344,8 @@ async function getFullContactData(userId) {
     const [chatFrom, chatTo, callFrom, callTo] = await Promise.all([
         Message.distinct('senderId',    { recipientId: userId }),
         Message.distinct('recipientId', { senderId: userId }),
-        CallHistory.distinct('callerId',    { recipientId: userId }),
-        CallHistory.distinct('recipientId', { callerId: userId })
+        CallHistory.distinct('callerId',    { recipientId: userId, type: { $ne: 'pstn' } }) /* CHATLIST_NO_PSTN_V1 */,
+        CallHistory.distinct('recipientId', { callerId: userId, type: { $ne: 'pstn' } })
     ]);
 
     const allIds = new Set([
