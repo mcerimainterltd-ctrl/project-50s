@@ -1914,7 +1914,7 @@ const xameTelNumberSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['available', 'assigned', 'suspended', 'retired'],
+        enum: ['available', 'assigned', 'suspended', 'retired', 'owned', 'pending'], // XAMETEL_PERSONAL_V1: owned = a user's personal line, pending = awaiting regulatory approval
         default: 'available',
         index: true
     },
@@ -1927,6 +1927,15 @@ const xameTelNumberSchema = new mongoose.Schema({
         default: null,
         index: true
     },
+    // XAMETEL_PERSONAL_V1: personal-line fields (never used by the shared pool)
+    ownerXameId:   { type: String, default: null, index: true },
+    ownedSince:    { type: Date, default: null },
+    renewsAt:      { type: Date, default: null },
+    graceUntil:    { type: Date, default: null },
+    ownerPriceNgn: { type: Number, default: null },
+    failCount:     { type: Number, default: 0 },
+    lastFailAt:    { type: Date, default: null },
+    degraded:      { type: Boolean, default: false },
     currentCallSid: {
         type: String,
         default: null,
@@ -10052,15 +10061,28 @@ app.get('/api/pstn/token/:userId', async (req, res) => {
         const token = new AccessToken(accountSid, apiKey, apiSecret, { identity: userId, ttl: 3600 });
         // XAMETEL_ROUTE_PARAM_V1: optional ?route=sip is passed to the TwiML App as Route (logging only for now)
         const routeParam = String(req.query.route || '').toLowerCase() === 'sip' ? 'sip' : 'phone';
-        const voiceGrant = new VoiceGrant(routeParam === 'sip'
-            ? { outgoingApplicationSid: appSid, outgoingApplicationParams: { Route: 'sip' }, incomingAllow: false }
-            : { outgoingApplicationSid: appSid, incomingAllow: false });
+        // XAMETEL_PERSONAL_V1: ?cid=personal reaches the TwiML App as CallerIdMode; owners of a personal line may receive calls
+        const xtAppParams = {};
+        if (routeParam === 'sip') xtAppParams.Route = 'sip';
+        if (String(req.query.cid || '').toLowerCase() === 'personal') xtAppParams.CallerIdMode = 'personal';
+        const xtOwnsLine = xameTelPersonalEnabled() && !!(await XameTelNumber.exists({ status: 'owned', ownerXameId: String(userId) }));
+        const voiceGrant = new VoiceGrant(Object.keys(xtAppParams).length
+            ? { outgoingApplicationSid: appSid, outgoingApplicationParams: xtAppParams, incomingAllow: xtOwnsLine }
+            : { outgoingApplicationSid: appSid, incomingAllow: xtOwnsLine });
         token.addGrant(voiceGrant);
         res.json({ success: true, token: token.toJwt() });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
 // ── XameTel number-pool allocation ─────────────────────────────────────────
+// XAMETEL_PERSONAL_V1: personal lines are off unless XAMETEL_PERSONAL_ENABLED=true
+function xameTelPersonalEnabled() { return process.env.XAMETEL_PERSONAL_ENABLED === 'true'; }
+async function getXameTelPersonalNumber(xameId) {
+    if (!xameTelPersonalEnabled() || !xameId) return null;
+    return XameTelNumber.findOne({ status: 'owned', ownerXameId: String(xameId), degraded: { $ne: true }, 'capabilities.voice': true })
+        .sort({ ownedSince: 1 }).lean();
+}
+
 async function acquireXameTelNumber(userId) {
     return XameTelNumber.findOneAndUpdate(
         {
@@ -10094,7 +10116,7 @@ async function releaseXameTelNumber(callSid, twilioFromSid = null) {
     if (!filters.length) return null;
 
     return XameTelNumber.findOneAndUpdate(
-        filters.length === 1 ? filters[0] : { $or: filters },
+        { $and: [filters.length === 1 ? filters[0] : { $or: filters }, { status: { $nin: ['owned', 'pending'] } }] }, // XAMETEL_PERSONAL_V1: never return a personal line to the pool
         {
             $set: {
                 status: 'available',
@@ -10364,7 +10386,11 @@ app.post('/api/pstn/voice', async (req, res) => {
         }
         const timeLimit = Math.min(Math.floor(credits.balance / rate) * 60, 14400, parseInt(process.env.XAMETEL_MAX_CALL_SECONDS || '14400', 10) || 14400); // XAMETEL_MAX_SECONDS_V1: optional cap
 
-        allocatedNumber = await acquireXameTelNumber(identity);
+        // XAMETEL_PERSONAL_V1: CallerIdMode=personal uses the caller's own line; otherwise, or if none is usable, the shared pool as before
+        const xtWantPersonal = String(req.body.CallerIdMode || '').toLowerCase() === 'personal';
+        const xtPersonal = xtWantPersonal ? await getXameTelPersonalNumber(identity) : null;
+        if (xtWantPersonal) console.log('XAMETEL_PERSONAL_V1 call=' + callSid + ' personal=' + (xtPersonal ? 'yes' : 'fallback-general'));
+        allocatedNumber = xtPersonal || await acquireXameTelNumber(identity);
         if (!allocatedNumber) {
             return twiml('<Say>Calling is temporarily unavailable.</Say><Hangup/>');
         }
@@ -10372,7 +10398,7 @@ app.post('/api/pstn/voice', async (req, res) => {
             { _id: allocatedNumber._id, status: 'assigned', assignedXameId: identity },
             { $set: { currentCallSid: callSid, lastUsedAt: new Date(), updatedAt: new Date() } }
         );
-        if (bound.modifiedCount !== 1) throw new Error('Failed to bind XameTel number');
+        if (!xtPersonal && bound.modifiedCount !== 1) throw new Error('Failed to bind XameTel number'); // XAMETEL_PERSONAL_V1: personal lines are not bound like pool numbers
 
         credits.balance -= rate;
         credits.transactions.push({
