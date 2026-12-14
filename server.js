@@ -1983,7 +1983,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalPriceUS: { type: Number, default: null },
     personalPriceGB: { type: Number, default: null },
     personalUkEnabled: { type: Boolean, default: null },
-    personalGraceDays: { type: Number, default: null }
+    personalGraceDays: { type: Number, default: null },
+    personalRetries: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -2169,6 +2170,7 @@ const callHistorySchema = new mongoose.Schema({
     pstnRoute:   { type: String, default: null }, // XAMETEL_SIP_RATE_V1: 'sip' or 'phone'
     pstnRate:    { type: Number, default: null },
     pstnEstCost: { type: Number, default: null },
+    pstnNoCharge: { type: Boolean, default: null }, // XAMETEL_PERSONAL_RETRY_V1: confirmed personal-line failure, never charged
 
     cost:        { type: Number, default: 0 },
     seen:        { type: Boolean, default: false },
@@ -10051,7 +10053,7 @@ app.get('/api/call-credits/rates', async (req, res) => {
 const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 async function getXameTelPersonalCfg() {
     const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
-        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7 };
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1 };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d) {
@@ -10059,6 +10061,7 @@ async function getXameTelPersonalCfg() {
             if (d.personalPriceGB > 0) out.priceGB = d.personalPriceGB;
             if (typeof d.personalUkEnabled === 'boolean') out.ukEnabled = d.personalUkEnabled;
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
+            if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
     } catch (_) {}
     return out;
@@ -10289,7 +10292,7 @@ function xameTelCountryFromNumber(to) {
     if (/^\+234\d{8,10}$/.test(n)) return 'NG';
     if (/^\+233\d{9}$/.test(n)) return 'GH';
     if (/^\+254\d{9}$/.test(n)) return 'KE';
-    if (/^\+1(?!900|976)[2-9]\d{2}[2-9]\d{6}$/.test(n)) return 'US';
+    if (/^\+1(?!900|976|[2-9]11)[2-9]\d{2}[2-9]\d{6}$/.test(n)) return 'US';
     return null;
 }
 
@@ -10540,6 +10543,10 @@ app.post('/api/pstn/voice', async (req, res) => {
         const xtWantPersonal = String(req.body.CallerIdMode || '').toLowerCase() === 'personal';
         const xtPersonal = xtWantPersonal ? await getXameTelPersonalNumber(identity) : null;
         if (xtWantPersonal) console.log('XAMETEL_PERSONAL_V1 call=' + callSid + ' personal=' + (xtPersonal ? 'yes' : 'fallback-general'));
+        // XAMETEL_PERSONAL_RETRY_V1: an owner whose line is unusable (degraded) is told, before any charge; non-owners keep the general number
+        if (xtWantPersonal && !xtPersonal && xameTelPersonalEnabled() && await XameTelNumber.exists({ status: 'owned', ownerXameId: String(identity) })) {
+            return twiml('<Say>Personal number unavailable, please switch to general number to complete your calls.</Say><Hangup/>');
+        }
         allocatedNumber = xtPersonal || await acquireXameTelNumber(identity);
         if (!allocatedNumber) {
             return twiml('<Say>Calling is temporarily unavailable.</Say><Hangup/>');
@@ -10579,7 +10586,11 @@ app.post('/api/pstn/voice', async (req, res) => {
             return twiml('<Dial callerId="' + xe(allocatedNumber.phoneNumber) + '" timeLimit="' + timeLimit + '" answerOnBridge="true" action="' + xe(fbUrl) + '" method="POST"><Sip username="' + xe(process.env.XAMETEL_SIP_USER) + '" password="' + xe(process.env.XAMETEL_SIP_PASS) + '">sip:' + xe(sipTarget) + '@' + xe(process.env.XAMETEL_SIP_HOST) + ':' + xe(sipPort) + '</Sip></Dial>');
         }
         
-return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeLimit}" answerOnBridge="true">${to}</Dial>`);
+if (xtPersonal) { // XAMETEL_PERSONAL_RETRY_V1: personal line dials with an action URL for the confirming retry
+            const prUrl = (process.env.SERVER_URL || 'https://app.xamepage.com') + '/api/pstn/personal-retry?to=' + encodeURIComponent(to) + '&tl=' + timeLimit + '&n=0';
+            return twiml('<Dial callerId="' + allocatedNumber.phoneNumber + '" timeLimit="' + timeLimit + '" answerOnBridge="true" action="' + prUrl.replace(/&/g, '&amp;') + '" method="POST">' + to + '</Dial>');
+        }
+        return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeLimit}" answerOnBridge="true">${to}</Dial>`);
     } catch (err) {
         console.error('PSTN voice route error:', err.message);
         if (creditsDebited && !historyPersisted) {
@@ -10599,6 +10610,55 @@ return twiml(`<Dial callerId="${allocatedNumber.phoneNumber}" timeLimit="${timeL
 });
 
 // XAMETEL_SIP_FALLBACK_V1: if the SIP route refuses a call (status failed), re-dial the same number through Twilio
+// XAMETEL_PERSONAL_RETRY_V1: a personal-line call that FAILED is retried on the same line (setting, default 1);
+// if it fails again the call is marked no-charge, the line's failure count rises (3 in a row = degraded) and the caller is told.
+app.post('/api/pstn/personal-retry', async (req, res) => {
+    const twiml = (inner) => {
+        res.set('Content-Type', 'text/xml');
+        return res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
+    };
+    try {
+        const signature = req.get('X-Twilio-Signature');
+        const authToken = process.env.TWILIO_AUTH_TOKEN;
+        if (!signature || !authToken) return res.status(403).send('Forbidden');
+        const base = process.env.SERVER_URL || 'https://app.xamepage.com';
+        if (!twilio.validateRequest(authToken, signature, base + req.originalUrl, req.body)) return res.status(403).send('Forbidden');
+        const dialStatus = String(req.body.DialCallStatus || '');
+        const callSid = String(req.body.CallSid || '');
+        const to = String(req.query.to || '');
+        const tl = parseInt(req.query.tl || '0', 10);
+        const n = parseInt(req.query.n || '0', 10) || 0;
+        const hist = callSid ? await CallHistory.findOne({ callId: callSid }).lean() : null;
+        const sid = hist && hist.twilioFromSid ? hist.twilioFromSid : null;
+        console.log('XAMETEL_PERSONAL_RETRY_V1 call=' + callSid + ' status=' + dialStatus + ' attempt=' + n);
+        if (dialStatus === 'completed' || dialStatus === 'answered') {
+            if (sid) await XameTelNumber.updateOne({ twilioSid: sid, status: 'owned' }, { $set: { failCount: 0, updatedAt: new Date() } });
+            return twiml('<Hangup/>');
+        }
+        if (dialStatus !== 'failed') return twiml('<Hangup/>');
+        if (!/^\+\d{8,15}$/.test(to) || !(tl > 0 && tl <= 14400) || !sid) return twiml('<Hangup/>');
+        const line = await XameTelNumber.findOne({ twilioSid: sid, status: 'owned' }).lean();
+        const cfg = await getXameTelPersonalCfg();
+        if (line && !line.degraded && n < cfg.retries) {
+            const nextUrl = base + '/api/pstn/personal-retry?to=' + encodeURIComponent(to) + '&tl=' + tl + '&n=' + (n + 1);
+            return twiml('<Dial callerId="' + line.phoneNumber + '" timeLimit="' + tl + '" answerOnBridge="true" action="' + nextUrl.replace(/&/g, '&amp;') + '" method="POST">' + to + '</Dial>');
+        }
+        await CallHistory.updateOne({ callId: callSid }, { $set: { pstnNoCharge: true } });
+        if (line) {
+            const upd = await XameTelNumber.findOneAndUpdate({ _id: line._id },
+                { $inc: { failCount: 1 }, $set: { lastFailAt: new Date(), updatedAt: new Date() } }, { new: true });
+            if (upd && upd.failCount >= 3 && !upd.degraded) {
+                await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: true, updatedAt: new Date() } });
+                console.log('XAMETEL_PERSONAL_RETRY_V1 degraded ' + line.phoneNumber + ' after ' + upd.failCount + ' confirmed failures');
+            }
+        }
+        return twiml('<Say>Personal number unavailable, please switch to general number to complete your calls.</Say><Hangup/>');
+    } catch (err) {
+        console.error('XameTel personal retry error:', err.message);
+        return twiml('<Hangup/>');
+    }
+});
+
 app.post('/api/pstn/voice-fallback', (req, res) => {
     const twiml = (inner) => {
         res.set('Content-Type', 'text/xml');
@@ -10734,7 +10794,7 @@ app.post('/api/pstn/status', async (req, res) => {
                 'no-answer',
                 'canceled',
                 'cancelled'
-            ].includes(callStatus);
+            ].includes(callStatus) || history.pstnNoCharge === true; // XAMETEL_PERSONAL_RETRY_V1: confirmed personal-line failures are free
 
             const finalCost = failed || duration <= 0
                 ? 0
