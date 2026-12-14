@@ -1978,7 +1978,12 @@ const xameTelSettingSchema = new mongoose.Schema({
     sipBlockPrefixes: { type: String, default: null },
     sipEnabled: { type: Boolean, default: null },
     usRates: { type: mongoose.Schema.Types.Mixed },
-    testUserIds: { type: String, default: null }
+    testUserIds: { type: String, default: null },
+    // XAMETEL_NUMBERS_V1: personal-line settings (Admin Console in a later step; env fallbacks meanwhile)
+    personalPriceUS: { type: Number, default: null },
+    personalPriceGB: { type: Number, default: null },
+    personalUkEnabled: { type: Boolean, default: null },
+    personalGraceDays: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10042,6 +10047,151 @@ app.get('/api/call-credits/rates', async (req, res) => {
 });
 
 // ── Twilio Voice SDK Token ───────────────────────────────────────────────────
+// XAMETEL_NUMBERS_V1: personal lines - search, buy (refund-safe), list, monthly renewal with grace and release
+const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+async function getXameTelPersonalCfg() {
+    const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7 };
+    try {
+        const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
+        if (d) {
+            if (d.personalPriceUS > 0) out.priceUS = d.personalPriceUS;
+            if (d.personalPriceGB > 0) out.priceGB = d.personalPriceGB;
+            if (typeof d.personalUkEnabled === 'boolean') out.ukEnabled = d.personalUkEnabled;
+            if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
+        }
+    } catch (_) {}
+    return out;
+}
+async function xtNumGate(req, res) {
+    const u = await getAuthenticatedUserFromSession(req);
+    if (!u) { res.status(401).json({ success: false, message: 'Authentication required' }); return null; }
+    const cfg = await getXameTelPersonalCfg();
+    if (!cfg.enabled || !twilioClient) { res.status(503).json({ success: false, message: 'Personal numbers are not available yet.' }); return null; }
+    if (!cfg.public && !(await getXameTelTestIds()).includes(String(u.xameId))) {
+        res.status(403).json({ success: false, message: 'Personal numbers are not available on your account yet.' }); return null;
+    }
+    return { user: u, cfg };
+}
+app.get('/api/xametel/numbers/search', async (req, res) => {
+    try {
+        const g = await xtNumGate(req, res); if (!g) return;
+        const country = String(req.query.country || 'US').toUpperCase();
+        if (country !== 'US') return res.status(400).json({ success: false, message: 'Only US numbers are available right now.' });
+        if (!(g.cfg.priceUS > 0)) return res.status(503).json({ success: false, message: 'Personal numbers are not priced yet.' });
+        const area = String(req.query.areaCode || '').replace(/\D/g, '').slice(0, 3);
+        const q = { voiceEnabled: true, limit: 10 };
+        if (area.length === 3) q.areaCode = Number(area);
+        const list = await twilioClient.availablePhoneNumbers('US').local.list(q);
+        res.json({ success: true, country, price: g.cfg.priceUS,
+            numbers: list.map(x => ({ phoneNumber: x.phoneNumber, locality: x.locality || '', region: x.region || '' })) });
+    } catch (err) {
+        console.error('XAMETEL_NUMBERS_V1 search error:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, message: 'Could not search numbers right now.' });
+    }
+});
+app.get('/api/xametel/numbers/mine', async (req, res) => {
+    try {
+        const u = await getAuthenticatedUserFromSession(req);
+        if (!u) return res.status(401).json({ success: false, message: 'Authentication required' });
+        const lines = await XameTelNumber.find({ ownerXameId: String(u.xameId), status: { $in: ['owned', 'pending'] } })
+            .select('phoneNumber countryCode status ownedSince renewsAt graceUntil degraded ownerPriceNgn').lean();
+        res.json({ success: true, enabled: xameTelPersonalEnabled(), numbers: lines });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+app.post('/api/xametel/numbers/buy', async (req, res) => {
+    let debited = false, bought = null, xameId = '', price = 0, ref = '';
+    try {
+        const g = await xtNumGate(req, res); if (!g) return;
+        xameId = String(g.user.xameId);
+        const country = String(req.body.country || 'US').toUpperCase();
+        const phoneNumber = String(req.body.phoneNumber || '');
+        const requestId = String(req.body.requestId || '');
+        if (country !== 'US') return res.status(400).json({ success: false, message: 'Only US numbers are available right now.' });
+        if (!/^\+1\d{10}$/.test(phoneNumber)) return res.status(400).json({ success: false, message: 'Choose a valid number.' });
+        if (!/^[A-Za-z0-9-]{8,64}$/.test(requestId)) return res.status(400).json({ success: false, message: 'Missing request id.' });
+        price = g.cfg.priceUS;
+        if (!(price > 0)) return res.status(503).json({ success: false, message: 'Personal numbers are not priced yet.' });
+        if (await XameTelNumber.exists({ ownerXameId: xameId, countryCode: country, status: { $in: ['owned', 'pending'] } })) {
+            return res.status(409).json({ success: false, message: 'You already have a personal US number.' });
+        }
+        ref = 'xtnum-buy:' + xameId + ':' + requestId;
+        const c = await CallCredits.findOneAndUpdate(
+            { xameId, balance: { $gte: price }, 'transactions.ref': { $ne: ref } },
+            { $inc: { balance: -price }, $push: { transactions: { id: require('uuid').v4(), type: 'debit', amount: -price,
+                label: 'Personal US number ' + phoneNumber + ' (first month)', ref, ts: new Date() } } },
+            { new: true });
+        if (!c) {
+            const dup = await CallCredits.exists({ xameId, 'transactions.ref': ref });
+            return res.status(dup ? 409 : 402).json({ success: false, message: dup ? 'This purchase is already being processed.' : 'Insufficient call credits.' });
+        }
+        debited = true;
+        const base = process.env.SERVER_URL || 'https://app.xamepage.com';
+        bought = await twilioClient.incomingPhoneNumbers.create({ phoneNumber, voiceUrl: base + '/api/pstn/inbound', voiceMethod: 'POST',
+            friendlyName: 'XameTel personal ' + xameId });
+        const now = new Date();
+        const line = await XameTelNumber.create({ phoneNumber: bought.phoneNumber, twilioSid: bought.sid, countryCode: country, status: 'owned',
+            capabilities: { voice: true, sms: false }, ownerXameId: xameId, ownedSince: now,
+            renewsAt: new Date(now.getTime() + XT_NUM_PERIOD_MS), ownerPriceNgn: price });
+        console.log('XAMETEL_NUMBERS_V1 bought ' + bought.phoneNumber + ' for ' + xameId);
+        return res.json({ success: true, number: { phoneNumber: line.phoneNumber, countryCode: line.countryCode, renewsAt: line.renewsAt } });
+    } catch (err) {
+        console.error('XAMETEL_NUMBERS_V1 buy failed for ' + xameId + ':', err.message);
+        if (bought && bought.sid) {
+            try { await twilioClient.incomingPhoneNumbers(bought.sid).remove(); }
+            catch (e) { console.error('XAMETEL_NUMBERS_V1 could not release ' + bought.sid + ' after a failed save:', e.message); }
+        }
+        if (debited) {
+            try {
+                await CallCredits.updateOne({ xameId, 'transactions.ref': { $ne: ref + ':refund' } },
+                    { $inc: { balance: price }, $push: { transactions: { id: require('uuid').v4(), type: 'recharge', amount: price,
+                        label: 'Refund: personal number purchase failed', ref: ref + ':refund', ts: new Date() } } });
+            } catch (e) { console.error('XAMETEL_NUMBERS_V1 REFUND FAILED ' + xameId + ' ' + ref + ':', e.message); }
+        }
+        if (!res.headersSent) return res.status(502).json({ success: false, message: 'That number could not be bought. You have not been charged.' });
+    }
+});
+let _xtNumRenewBusy = false;
+async function xameTelRenewOnce() {
+    if (!xameTelPersonalEnabled() || !twilioClient || _xtNumRenewBusy || mongoose.connection.readyState !== 1) return;
+    _xtNumRenewBusy = true;
+    try {
+        const cfg = await getXameTelPersonalCfg();
+        const due = await XameTelNumber.find({ status: 'owned', renewsAt: { $lte: new Date() } }).limit(200).lean();
+        for (const x of due) {
+            try {
+                const price = (x.countryCode === 'GB' ? cfg.priceGB : cfg.priceUS) || x.ownerPriceNgn;
+                const ref = 'xtnum-renew:' + x.twilioSid + ':' + new Date(x.renewsAt).toISOString().slice(0, 10);
+                const c = price > 0 ? await CallCredits.findOneAndUpdate(
+                    { xameId: x.ownerXameId, balance: { $gte: price }, 'transactions.ref': { $ne: ref } },
+                    { $inc: { balance: -price }, $push: { transactions: { id: require('uuid').v4(), type: 'debit', amount: -price,
+                        label: 'Personal number ' + x.phoneNumber + ' monthly renewal', ref, ts: new Date() } } },
+                    { new: true }) : null;
+                if (c || (await CallCredits.exists({ xameId: x.ownerXameId, 'transactions.ref': ref }))) {
+                    await XameTelNumber.updateOne({ _id: x._id, renewsAt: x.renewsAt },
+                        { $set: { renewsAt: new Date(new Date(x.renewsAt).getTime() + XT_NUM_PERIOD_MS), graceUntil: null, ownerPriceNgn: price, updatedAt: new Date() } });
+                    console.log('XAMETEL_NUMBERS_V1 renewed ' + x.phoneNumber);
+                    continue;
+                }
+                if (!x.graceUntil) {
+                    await XameTelNumber.updateOne({ _id: x._id, graceUntil: null },
+                        { $set: { graceUntil: new Date(Date.now() + cfg.graceDays * 86400000), updatedAt: new Date() } });
+                    console.log('XAMETEL_NUMBERS_V1 grace started ' + x.phoneNumber);
+                    continue;
+                }
+                if (new Date(x.graceUntil).getTime() <= Date.now()) {
+                    try { await twilioClient.incomingPhoneNumbers(x.twilioSid).remove(); }
+                    catch (e) { if (e.status !== 404) throw e; }
+                    await XameTelNumber.updateOne({ _id: x._id, status: 'owned' },
+                        { $set: { status: 'retired', phoneNumber: x.phoneNumber + '#released-' + Date.now(), updatedAt: new Date() } });
+                    console.log('XAMETEL_NUMBERS_V1 released ' + x.phoneNumber + ' (unpaid after grace)');
+                }
+            } catch (e) { console.error('XAMETEL_NUMBERS_V1 renewal error ' + x.phoneNumber + ':', e.message); }
+        }
+    } finally { _xtNumRenewBusy = false; }
+}
+setInterval(() => { xameTelRenewOnce().catch(() => {}); }, 60 * 60 * 1000).unref();
+
 app.get('/api/pstn/token/:userId', async (req, res) => {
     try {
         const { userId } = req.params;
