@@ -10477,6 +10477,60 @@ app.post('/api/pstn/voice-fallback', (req, res) => {
     }
 });
 
+// XAMETEL_INBOUND_V1: calls TO a Twilio number. Owned personal lines ring only their owner's app; every other number refuses politely.
+app.post('/api/pstn/inbound', async (req, res) => {
+    const twiml = (inner) => {
+        res.set('Content-Type', 'text/xml');
+        return res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
+    };
+    try {
+        const signature = req.get('X-Twilio-Signature');
+        const authToken = process.env.TWILIO_AUTH_TOKEN;
+        if (!signature || !authToken) return res.status(403).send('Forbidden');
+        const base = process.env.SERVER_URL || 'https://app.xamepage.com';
+        if (!twilio.validateRequest(authToken, signature, base + '/api/pstn/inbound', req.body)) {
+            return res.status(403).send('Forbidden');
+        }
+        const dialled = String(req.body.To || '');
+        const from = String(req.body.From || '');
+        const line = xameTelPersonalEnabled() && /^\+\d{8,15}$/.test(dialled)
+            ? await XameTelNumber.findOne({ phoneNumber: dialled, status: 'owned' }).lean()
+            : null;
+        const owner = line && line.ownerXameId ? String(line.ownerXameId) : '';
+        console.log('XAMETEL_INBOUND_V1 call=' + String(req.body.CallSid || '') + ' to=' + dialled + ' owner=' + (owner || '(none)'));
+        if (!owner || !/^[A-Za-z0-9_-]{1,64}$/.test(owner)) {
+            return twiml('<Say>This number does not receive calls.</Say><Hangup/>');
+        }
+        const doneUrl = base + '/api/pstn/inbound-done';
+        const cid = /^\+\d{8,15}$/.test(from) ? ' callerId="' + from + '"' : '';
+        return twiml('<Dial timeout="30" answerOnBridge="true" action="' + doneUrl + '" method="POST"' + cid + '><Client>' + owner + '</Client></Dial>');
+    } catch (err) {
+        console.error('XameTel inbound error:', err.message);
+        return twiml('<Say>This number cannot take your call right now.</Say><Hangup/>');
+    }
+});
+
+// XAMETEL_INBOUND_V1: after the owner's app rang; anything but a completed call gets a short message
+app.post('/api/pstn/inbound-done', (req, res) => {
+    res.set('Content-Type', 'text/xml');
+    const send = (inner) => res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
+    try {
+        const signature = req.get('X-Twilio-Signature');
+        const authToken = process.env.TWILIO_AUTH_TOKEN;
+        if (!signature || !authToken) return res.status(403).send('Forbidden');
+        const base = process.env.SERVER_URL || 'https://app.xamepage.com';
+        if (!twilio.validateRequest(authToken, signature, base + '/api/pstn/inbound-done', req.body)) {
+            return res.status(403).send('Forbidden');
+        }
+        const st = String(req.body.DialCallStatus || '');
+        console.log('XAMETEL_INBOUND_V1 done call=' + String(req.body.CallSid || '') + ' status=' + st);
+        if (st === 'completed') return send('<Hangup/>');
+        return send('<Say>The person you are calling is not available. Please try again later.</Say><Hangup/>');
+    } catch (err) {
+        return send('<Hangup/>');
+    }
+});
+
 app.post('/api/pstn/twiml', (req, res) => {
     const to = req.body?.To || req.query?.to || '';
     res.set('Content-Type', 'text/xml');
