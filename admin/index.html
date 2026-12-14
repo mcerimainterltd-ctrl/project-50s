@@ -38,6 +38,10 @@
   /* Tabs */
   .tabs{border-bottom:1px solid #1F2937;padding:0 24px;display:flex;gap:4px;background:#0D1117}
   .tab{background:none;border:none;padding:12px 16px;font-size:13px;font-weight:600;color:#6B7280;border-bottom:2px solid transparent;transition:all .15s;cursor:pointer}
+  /* ADMIN_TABS_SCROLL_V1: tabs scroll sideways inside the bar; the page no longer widens */
+  .tabs{overflow-x:auto;overflow-y:hidden;flex-wrap:nowrap;-webkit-overflow-scrolling:touch;scrollbar-width:none;max-width:100%}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:0 0 auto;white-space:nowrap}
   .tab.active{color:#00B0A0;border-bottom-color:#00B0A0}
 
   /* Content */
@@ -489,6 +493,29 @@
       </div>
       <div id="xt-sip-msg" style="margin-top:10px;font-size:13px"></div>
     </div>
+    <!-- XAMETEL_PERSONAL_ADMIN_V1: personal lines card -->
+    <div class="card">
+      <div class="sl">XAMETEL PERSONAL LINES</div>
+      <p style="font-size:12px;color:#6B7280;margin-bottom:8px">Uses the admin secret typed above. Off until enabled; only the test accounts in the SIP card can buy unless open to all users. Always tap Load current before Save.</p>
+      <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-enabled"> Personal lines enabled</label></div>
+      <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-public"> Open to all users (otherwise test accounts only)</label></div>
+      <div style="display:flex;gap:8px">
+        <div class="field" style="flex:1"><label class="label">US PRICE (NGN / month)</label><input type="number" id="xp-price-us" class="input" min="1" max="1000000"></div>
+        <div class="field" style="flex:1"><label class="label">UK PRICE (NGN / month)</label><input type="number" id="xp-price-gb" class="input" min="1" max="1000000"></div>
+      </div>
+      <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-uk"> UK numbers on sale (shows "Coming soon" until the identity step is built)</label></div>
+      <div style="display:flex;gap:8px">
+        <div class="field" style="flex:1"><label class="label">GRACE DAYS (unpaid renewal)</label><input type="number" id="xp-grace" class="input" min="1" max="30"></div>
+        <div class="field" style="flex:1"><label class="label">RETRIES ON FAILURE (0-2)</label><input type="number" id="xp-retries" class="input" min="0" max="2"></div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-full" onclick="loadPersonal()">Load current</button>
+        <button class="btn btn-primary btn-full" onclick="savePersonal()">Save</button>
+      </div>
+      <div id="xp-msg" style="margin-top:10px;font-size:13px"></div>
+      <div class="sl" style="margin-top:12px">OWNED LINES</div>
+      <div id="xp-lines" style="font-size:13px;color:#D1D5DB">Tap Load current.</div>
+    </div>
     <div class="card">
       <div class="sl">TOKEN LIST</div>
       <div style="display:flex;gap:8px;margin-bottom:12px">
@@ -876,6 +903,81 @@ async function saveSipSettings() {
   if (!r.success) { msg.textContent = r.message || 'Save failed.'; return; }
   xtSipFill(r);
   msg.textContent = 'Saved.' + (r.warning ? ' Warning: ' + r.warning + '.' : '');
+}
+
+// XAMETEL_PERSONAL_ADMIN_V1: personal lines card logic
+async function xpCall(method, path, body) {
+  const msg = document.getElementById('xp-msg');
+  const secret = document.getElementById('xt-secret').value.trim();
+  if (!secret) { msg.textContent = 'Enter the admin secret in the box above first.'; return null; }
+  try {
+    const res = await fetch(SERVER + path, { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    return await res.json();
+  } catch (e) { msg.textContent = 'Request failed: ' + e.message; return null; }
+}
+function xpEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+function xpDate(v) { return v ? new Date(v).toLocaleDateString() : '-'; }
+function xpFill(r) {
+  const st = r.settings || {};
+  document.getElementById('xp-enabled').checked = !!st.enabled;
+  document.getElementById('xp-public').checked = !!st.public;
+  document.getElementById('xp-uk').checked = !!st.ukEnabled;
+  document.getElementById('xp-price-us').value = st.priceUS || '';
+  document.getElementById('xp-price-gb').value = st.priceGB || '';
+  document.getElementById('xp-grace').value = st.graceDays || '';
+  document.getElementById('xp-retries').value = (st.retries != null ? st.retries : '');
+  document.getElementById('xp-enabled').dataset.loaded = '1';
+}
+function xpRenderLines(lines) {
+  const box = document.getElementById('xp-lines');
+  if (!lines || !lines.length) { box.textContent = 'No personal lines yet.'; return; }
+  box.innerHTML = lines.map(function (l) {
+    const flags = (l.degraded ? ' <b style="color:#F87171">DEGRADED</b>' : '') + (l.graceUntil ? ' <b style="color:#FBBF24">GRACE until ' + xpEsc(xpDate(l.graceUntil)) + '</b>' : '');
+    const ph = xpEsc(l.phoneNumber);
+    return '<div style="border-top:1px solid #1F2937;padding:8px 0">' +
+      '<div class="mono">' + ph + ' · ' + xpEsc(l.countryCode) + ' · ' + xpEsc(l.status) + flags + '</div>' +
+      '<div style="color:#9CA3AF">Owner ' + xpEsc(l.ownerXameId) + ' · renews ' + xpEsc(xpDate(l.renewsAt)) + ' · failures ' + xpEsc(l.failCount || 0) + '</div>' +
+      '<div style="display:flex;gap:8px;margin-top:6px">' +
+        (l.degraded ? '<button class="btn" onclick="xpLine(\'' + ph + '\',\'clear-degraded\')">Clear degraded</button>' : '') +
+        '<button class="btn" onclick="xpLine(\'' + ph + '\',\'release\')">Release</button>' +
+      '</div></div>';
+  }).join('');
+}
+async function loadPersonal() {
+  const msg = document.getElementById('xp-msg');
+  const r = await xpCall('GET', '/api/admin/xametel/personal');
+  if (!r) return;
+  if (!r.success) { msg.textContent = r.message || 'Could not load.'; return; }
+  xpFill(r); xpRenderLines(r.lines);
+  msg.textContent = 'Loaded. ' + (r.lines || []).length + ' personal line(s).';
+}
+async function savePersonal() {
+  const msg = document.getElementById('xp-msg');
+  if (document.getElementById('xp-enabled').dataset.loaded !== '1') { msg.textContent = 'Tap Load current first.'; return; }
+  const num = function (id) { const v = document.getElementById(id).value.trim(); return v === '' ? undefined : Number(v); };
+  const body = {
+    enabled: document.getElementById('xp-enabled').checked,
+    public: document.getElementById('xp-public').checked,
+    ukEnabled: document.getElementById('xp-uk').checked,
+    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries')
+  };
+  if (body.enabled && !(body.priceUS > 0)) { msg.textContent = 'Set a US price before enabling personal lines.'; return; }
+  if (!confirm('Save personal-line settings? They apply at once.')) return;
+  const r = await xpCall('POST', '/api/admin/xametel/personal', body);
+  if (!r) return;
+  if (!r.success) { msg.textContent = r.message || 'Save failed.'; return; }
+  xpFill(r); msg.textContent = 'Saved.';
+}
+async function xpLine(phone, action) {
+  const msg = document.getElementById('xp-msg');
+  const q = action === 'release'
+    ? 'Release ' + phone + '? The owner loses it at once and it goes back to Twilio. This cannot be undone.'
+    : 'Clear the degraded flag on ' + phone + '?';
+  if (!confirm(q)) return;
+  const r = await xpCall('POST', '/api/admin/xametel/personal/line', { phoneNumber: phone, action: action });
+  if (!r) return;
+  msg.textContent = r.success ? 'Done.' : (r.message || 'Failed.');
+  if (r.success) loadPersonal();
 }
 
 async function api(method, path, body) {
