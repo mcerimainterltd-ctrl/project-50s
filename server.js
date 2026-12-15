@@ -10076,6 +10076,28 @@ async function recordXameTelNumberRevenue(xameId, ref, phone, price, kind) {
     return done;
 }
 
+// JOB_LOCK_V1: a scheduled job runs on one server copy at a time (lease in MongoDB). The lease outlives the run by the
+// job's minimum gap so another copy cannot repeat it straight after; a crashed run's lease simply expires.
+const jobLockSchema = new mongoose.Schema({ name: { type: String, required: true, unique: true }, holder: String, until: Date });
+const JobLock = mongoose.models.JobLock || mongoose.model('JobLock', jobLockSchema);
+const JOB_HOLDER = require('crypto').randomBytes(8).toString('hex');
+async function withJobLock(name, leaseMs, minGapMs, fn) {
+    if (mongoose.connection.readyState !== 1) return;
+    const start = Date.now();
+    let got = null;
+    try {
+        got = await JobLock.findOneAndUpdate(
+            { name, $or: [{ until: { $lt: new Date(start) } }, { until: null }] },
+            { $set: { holder: JOB_HOLDER, until: new Date(start + leaseMs) } },
+            { upsert: true, new: true });
+    } catch (e) { if (e && e.code === 11000) return; throw e; }
+    if (!got || got.holder !== JOB_HOLDER) return;
+    try { await fn(); }
+    finally {
+        try { await JobLock.updateOne({ name, holder: JOB_HOLDER }, { $set: { until: new Date(Math.max(Date.now(), start + minGapMs)) } }); } catch (_) {}
+    }
+}
+
 // XAMETEL_LINE_HEALTH_V1: owner and admin notifications (existing 'message' push type) and an hourly line check against Twilio
 async function xtNotify(xameId, text) {
     try {
@@ -10123,8 +10145,8 @@ async function xameTelLineHealthOnce() {
         }
     } finally { _xtHealthBusy = false; }
 }
-setInterval(() => { xameTelLineHealthOnce().catch(() => {}); }, 60 * 60 * 1000).unref();
-setTimeout(() => { xameTelLineHealthOnce().catch(() => {}); }, 2 * 60 * 1000).unref();
+setInterval(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xameTelLineHealthOnce).catch(() => {}); }, 60 * 60 * 1000).unref(); // JOB_LOCK_V1
+setTimeout(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xameTelLineHealthOnce).catch(() => {}); }, 2 * 60 * 1000).unref(); // JOB_LOCK_V1
 
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
@@ -10434,7 +10456,7 @@ async function xameTelRenewOnce() {
         }
     } finally { _xtNumRenewBusy = false; }
 }
-setInterval(() => { xameTelRenewOnce().catch(() => {}); }, 60 * 60 * 1000).unref();
+setInterval(() => { withJobLock('xametel_renew', 30 * 60000, 55 * 60000, xameTelRenewOnce).catch(() => {}); }, 60 * 60 * 1000).unref(); // JOB_LOCK_V1
 
 app.get('/api/pstn/token/:userId', async (req, res) => {
     try {
@@ -14358,7 +14380,7 @@ async function sweepStuckTransfers() {
         console.error('[XamePay transfer sweep] failed:', e.message);
     } finally { _transferSweepBusy = false; }
 }
-setInterval(sweepStuckTransfers, 5 * 60 * 1000).unref();
+setInterval(() => { withJobLock('sweep_stuck_transfers', 4 * 60000, 4 * 60000, sweepStuckTransfers).catch(() => {}); }, 5 * 60 * 1000).unref(); // JOB_LOCK_V1
 
 // XAMETEL_SWEEP_V1: daily payout of the platform wallet balance to the owner's bank account.
 // Off unless XAMETEL_SWEEP_ENABLED is 'true' (live) or 'dry' (logs only). Reuses the send-bank reserve / provider / settle path.
@@ -14412,7 +14434,7 @@ async function xametelSweepOnce() {
         console.error('[XameTel sweep] failed:', e.message);
     } finally { _xametelSweepBusy = false; }
 }
-setInterval(xametelSweepOnce, 30 * 60 * 1000).unref();
+setInterval(() => { withJobLock('xametel_sweep', 25 * 60000, 25 * 60000, xametelSweepOnce).catch(() => {}); }, 30 * 60 * 1000).unref(); // JOB_LOCK_V1
 
 // XAMEPAY_PENDING_ITEMS_V1: read-only list of pending purchases and held payments (admin secret required).
 // User IDs are left out of the output on purpose.
