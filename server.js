@@ -1285,7 +1285,7 @@ async function reconcilePendingBills() {
         console.error('[XamePay bill reconcile] sweep failed:', e.message);
     } finally { _billReconcileBusy = false; }
 }
-setInterval(reconcilePendingBills, 5 * 60 * 1000).unref();
+setInterval(() => { withJobLock('xamepay_bill_reconcile', 4 * 60000, 4 * 60000, reconcilePendingBills).catch(() => {}); }, 5 * 60 * 1000).unref(); // JOB_LOCK_V1
 
 let _rlTokenCache = { token: null, at: 0 };
 async function reloadlyToken(force) {
@@ -9228,7 +9228,7 @@ setInterval(async () => {
 }, 60 * 1000);
 
 // ── 30-day Referral Active Check (every 24 hours) ───────────────────────────
-setInterval(async () => {
+setInterval(() => withJobLock('referral_active_check', 60 * 60000, 23 * 3600000, async () => { // JOB_LOCK_V1
   if (mongoose.connection.readyState !== 1) return;
   try {
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -9247,7 +9247,7 @@ setInterval(async () => {
       }
     }
   } catch (err) { console.error('30-day referral sweep error:', err); }
-}, 24 * 60 * 60 * 1000);
+}).catch(() => {}), 24 * 60 * 60 * 1000); // JOB_LOCK_V1
 
 // ── Scheduled Messages Sweep (every 15 seconds) ───────────────────────────
 setInterval(async () => {
