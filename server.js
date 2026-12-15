@@ -7274,6 +7274,7 @@ io.on('connection', (socket) => {
         }
         socketToUserMap.set(socket.id, userId);
         userToSocketMap.set(userId, socket.id);
+        try { socket.join('user:' + userId); } catch (e) { console.warn('MULTI_INSTANCE_ROOMS_V1 join failed:', e.message); } // MULTI_INSTANCE_ROOMS_V1: per-user room; with the Redis adapter, io.to('user:' + id) reaches any server copy
         flushPendingIceCandidates(userId, socket.id);
         if (socket.sessionToken) {
             sessionTokenToSocketMap.set(socket.sessionToken, socket.id);
