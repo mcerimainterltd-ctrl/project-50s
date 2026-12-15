@@ -941,13 +941,13 @@ function xpRenderLines(lines) {
   const box = document.getElementById('xp-lines');
   if (!lines || !lines.length) { box.textContent = 'No personal lines yet.'; return; }
   box.innerHTML = lines.map(function (l) {
-    const flags = (l.degraded ? ' <b style="color:#F87171">DEGRADED</b>' : '') + (l.graceUntil ? ' <b style="color:#FBBF24">GRACE until ' + xpEsc(xpDate(l.graceUntil)) + '</b>' : '');
+    const flags = (l.degraded ? ' <b style="color:#FBBF24">PROBLEM (warning)</b>' : '') + (l.graceUntil ? ' <b style="color:#FBBF24">GRACE until ' + xpEsc(xpDate(l.graceUntil)) + '</b>' : '');
     const ph = xpEsc(l.phoneNumber);
     return '<div style="border-top:1px solid #1F2937;padding:8px 0">' +
       '<div class="mono">' + ph + ' · ' + xpEsc(l.countryCode) + ' · ' + xpEsc(l.status) + flags + '</div>' +
       '<div style="color:#9CA3AF">Owner ' + xpEsc(l.ownerXameId) + ' · renews ' + xpEsc(xpDate(l.renewsAt)) + ' · failures ' + xpEsc(l.failCount || 0) + '</div>' +
       '<div style="display:flex;gap:8px;margin-top:6px">' +
-        (l.degraded ? '<button class="btn" onclick="xpLine(\'' + ph + '\',\'clear-degraded\')">Clear degraded</button>' : '') +
+        (l.degraded ? '<button class="btn" onclick="xpLine(\'' + ph + '\',\'clear-degraded\')">Clear warning</button>' : '') +
         '<button class="btn" onclick="xpLine(\'' + ph + '\',\'release\')">Release</button>' +
       '</div></div>';
   }).join('');
@@ -988,7 +988,7 @@ async function xpLine(phone, action) {
   const msg = document.getElementById('xp-msg');
   const q = action === 'release'
     ? 'Release ' + phone + '? The owner loses it at once and it goes back to Twilio. This cannot be undone.'
-    : 'Clear the degraded flag on ' + phone + '?';
+    : 'Clear the problem warning on ' + phone + '?';
   if (!confirm(q)) return;
   const r = await xpCall('POST', '/api/admin/xametel/personal/line', { phoneNumber: phone, action: action });
   if (!r) return;

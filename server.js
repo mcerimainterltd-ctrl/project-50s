@@ -1935,7 +1935,8 @@ const xameTelNumberSchema = new mongoose.Schema({
     ownerPriceNgn: { type: Number, default: null },
     failCount:     { type: Number, default: 0 },
     lastFailAt:    { type: Date, default: null },
-    degraded:      { type: Boolean, default: false },
+    degraded:      { type: Boolean, default: false }, // XAMETEL_NO_DEGRADE_V1: a warning flag only, never blocks the line
+    failTargets:   { type: [mongoose.Schema.Types.Mixed], default: [] },
     currentCallSid: {
         type: String,
         default: null,
@@ -10075,6 +10076,56 @@ async function recordXameTelNumberRevenue(xameId, ref, phone, price, kind) {
     return done;
 }
 
+// XAMETEL_LINE_HEALTH_V1: owner and admin notifications (existing 'message' push type) and an hourly line check against Twilio
+async function xtNotify(xameId, text) {
+    try {
+        if (!admin.apps.length || !xameId) return;
+        const u = await User.findOne({ xameId: String(xameId) }).select('fcmToken').lean();
+        if (!u || !u.fcmToken) return;
+        await admin.messaging().send({ token: u.fcmToken, android: { priority: 'high' },
+            data: { type: 'message', senderName: 'XameTel', message: String(text).slice(0, 300) } });
+    } catch (e) { console.warn('XAMETEL_LINE_HEALTH_V1 push failed:', e.message); }
+}
+function xtAdminAlertIds() { return String(process.env.XAMETEL_ADMIN_ALERT_IDS || '').split(',').map(x => x.trim()).filter(Boolean); }
+async function xtLineProblem(line, reason) {
+    console.log('XAMETEL_PERSONAL_PROBLEM ' + line.phoneNumber + ' owner=' + line.ownerXameId + ': ' + reason);
+    await xtNotify(line.ownerXameId, "We're having trouble placing calls from your XameTel number " + line.phoneNumber + ". Please use the General caller ID for now; we're working on it.");
+    for (const id of xtAdminAlertIds()) await xtNotify(id, 'XameTel line problem: ' + line.phoneNumber + ' (owner ' + line.ownerXameId + '): ' + reason);
+}
+async function xtLineRecovered(line) {
+    console.log('XAMETEL_PERSONAL_RECOVERED ' + line.phoneNumber);
+    await xtNotify(line.ownerXameId, 'Your XameTel number ' + line.phoneNumber + ' is working again.');
+    for (const id of xtAdminAlertIds()) await xtNotify(id, 'XameTel line recovered: ' + line.phoneNumber);
+}
+let _xtHealthBusy = false;
+async function xameTelLineHealthOnce() {
+    if (!xameTelPersonalEnabled() || !twilioClient || _xtHealthBusy || mongoose.connection.readyState !== 1) return;
+    _xtHealthBusy = true;
+    try {
+        const want = (process.env.SERVER_URL || 'https://app.xamepage.com') + '/api/pstn/inbound';
+        const lines = await XameTelNumber.find({ status: 'owned' }).lean();
+        for (const l of lines) {
+            try {
+                let tw = null;
+                try { tw = await twilioClient.incomingPhoneNumbers(l.twilioSid).fetch(); }
+                catch (e) { if (e.status !== 404) throw e; }
+                if (!tw) {
+                    await XameTelNumber.updateOne({ _id: l._id, status: 'owned' },
+                        { $set: { status: 'retired', phoneNumber: l.phoneNumber + '#lost-' + Date.now(), updatedAt: new Date() } });
+                    await xtLineProblem(l, 'the number no longer exists on the Twilio account; marked lost and renewals stopped');
+                    continue;
+                }
+                if (tw.voiceUrl !== want || String(tw.voiceMethod || 'POST').toUpperCase() !== 'POST') {
+                    await twilioClient.incomingPhoneNumbers(l.twilioSid).update({ voiceUrl: want, voiceMethod: 'POST' });
+                    console.log('XAMETEL_LINE_HEALTH_V1 repaired the inbound webhook of ' + l.phoneNumber);
+                }
+            } catch (e) { console.error('XAMETEL_LINE_HEALTH_V1 check error ' + l.phoneNumber + ':', e.message); }
+        }
+    } finally { _xtHealthBusy = false; }
+}
+setInterval(() => { xameTelLineHealthOnce().catch(() => {}); }, 60 * 60 * 1000).unref();
+setTimeout(() => { xameTelLineHealthOnce().catch(() => {}); }, 2 * 60 * 1000).unref();
+
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
     return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst };
@@ -10126,7 +10177,7 @@ app.post('/api/admin/xametel/personal/line', async (req, res) => {
         const line = await XameTelNumber.findOne({ phoneNumber: phone, status: { $in: ['owned', 'pending'] } });
         if (!line) return res.status(404).json({ success: false, message: 'Line not found.' });
         if (action === 'clear-degraded') {
-            await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: false, failCount: 0, updatedAt: new Date() } });
+            await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: false, failCount: 0, failTargets: [], updatedAt: new Date() } /* XAMETEL_NO_DEGRADE_V1 */ });
             console.log('XAMETEL_PERSONAL_ADMIN_V1 cleared degraded ' + phone);
             return res.json({ success: true });
         }
@@ -10436,7 +10487,8 @@ setInterval(() => { refreshXameTelPersonalSwitch(); }, 60 * 1000).unref();
 setTimeout(() => { refreshXameTelPersonalSwitch(); }, 5000).unref();
 async function getXameTelPersonalNumber(xameId) {
     if (!xameTelPersonalEnabled() || !xameId) return null;
-    return XameTelNumber.findOne({ status: 'owned', ownerXameId: String(xameId), degraded: { $ne: true }, 'capabilities.voice': true })
+    // XAMETEL_NO_DEGRADE_V1: an owned line is always used; a warning never blocks it
+    return XameTelNumber.findOne({ status: 'owned', ownerXameId: String(xameId), 'capabilities.voice': true })
         .sort({ ownedSince: 1 }).lean();
 }
 
@@ -10866,24 +10918,32 @@ app.post('/api/pstn/personal-retry', async (req, res) => {
         const sid = hist && hist.twilioFromSid ? hist.twilioFromSid : null;
         console.log('XAMETEL_PERSONAL_RETRY_V1 call=' + callSid + ' status=' + dialStatus + ' attempt=' + n);
         if (dialStatus === 'completed' || dialStatus === 'answered') {
-            if (sid) await XameTelNumber.updateOne({ twilioSid: sid, status: 'owned' }, { $set: { failCount: 0, updatedAt: new Date() } });
+            if (sid) { // XAMETEL_LINE_HEALTH_V1: a connected call clears the warning and tells the owner it works again
+                const prevLine = await XameTelNumber.findOneAndUpdate({ twilioSid: sid, status: 'owned' }, { $set: { failCount: 0, failTargets: [], degraded: false, updatedAt: new Date() } }).lean();
+                if (prevLine && prevLine.degraded) await xtLineRecovered(prevLine);
+            }
             return twiml('<Hangup/>');
         }
         if (dialStatus !== 'failed') return twiml('<Hangup/>');
         if (!/^\+\d{8,15}$/.test(to) || !(tl > 0 && tl <= 14400) || !sid) return twiml('<Hangup/>');
         const line = await XameTelNumber.findOne({ twilioSid: sid, status: 'owned' }).lean();
         const cfg = await getXameTelPersonalCfg();
-        if (line && !line.degraded && n < cfg.retries) {
+        if (line && n < cfg.retries) { // XAMETEL_NO_DEGRADE_V1: always allow the confirming retry
             const nextUrl = base + '/api/pstn/personal-retry?to=' + encodeURIComponent(to) + '&tl=' + tl + '&n=' + (n + 1);
             return twiml('<Dial callerId="' + line.phoneNumber + '" timeLimit="' + tl + '" answerOnBridge="true" action="' + nextUrl.replace(/&/g, '&amp;') + '" method="POST">' + to + '</Dial>');
         }
         await CallHistory.updateOne({ callId: callSid }, { $set: { pstnNoCharge: true } });
         if (line) {
             const upd = await XameTelNumber.findOneAndUpdate({ _id: line._id },
-                { $inc: { failCount: 1 }, $set: { lastFailAt: new Date(), updatedAt: new Date() } }, { new: true });
-            if (upd && upd.failCount >= 3 && !upd.degraded) {
+                { $inc: { failCount: 1 }, $set: { lastFailAt: new Date(), updatedAt: new Date() },
+                  $push: { failTargets: { $each: [{ to, at: new Date() }], $slice: -20 } } }, { new: true });
+            // XAMETEL_NO_DEGRADE_V1: failures to several DIFFERENT numbers within 24h raise a warning (owner + admins told); the line is never blocked
+            const xtDistinct = new Set(((upd && upd.failTargets) || [])
+                .filter(f => f && f.at && Date.now() - new Date(f.at).getTime() <= 24 * 3600000)
+                .map(f => String(f.to))).size;
+            if (upd && xtDistinct >= 3 && !upd.degraded) {
                 await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: true, updatedAt: new Date() } });
-                console.log('XAMETEL_PERSONAL_RETRY_V1 degraded ' + line.phoneNumber + ' after ' + upd.failCount + ' confirmed failures');
+                await xtLineProblem(upd, 'calls failed to ' + xtDistinct + ' different numbers in 24h');
             }
         }
         return twiml('<Say>Personal number unavailable, please switch to general number to complete your calls.</Say><Hangup/>');
