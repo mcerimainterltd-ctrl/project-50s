@@ -37,6 +37,7 @@ function connectSocket() {
   try {
     socket = io(serverURL, {
       query:                  { userId: USER.xameId },
+      auth:                   { token: (persistentStorage.get('xame:sessionToken') || '') }, // WEB_SOCKET_AUTH_V1: server requires the session token
       transports:             ['websocket'], // MULTI_INSTANCE_WS_V1: WebSocket only, so any server copy can hold the connection (Render has no sticky sessions)
       path:                   '/socket.io/',
       reconnection:           true,
