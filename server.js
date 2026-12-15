@@ -10167,6 +10167,21 @@ app.post('/api/admin/xametel/personal/backfill-revenue', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// XAMETEL_ONNET_LOOKUP_V1: tells the caller's app whether a number is another XameTel user's line and the on-net rate (never who owns it)
+app.get('/api/xametel/onnet', async (req, res) => {
+    try {
+        const u = await getAuthenticatedUserFromSession(req);
+        if (!u) return res.status(401).json({ success: false, message: 'Authentication required' });
+        const to = String(req.query.to || '').trim();
+        if (!/^\+\d{8,15}$/.test(to) || !xameTelPersonalEnabled()) return res.json({ success: true, onnet: false });
+        const line = await XameTelNumber.findOne({ phoneNumber: to, status: 'owned' }).select('ownerXameId').lean();
+        const onnet = !!(line && line.ownerXameId && String(line.ownerXameId) !== String(u.xameId));
+        if (!onnet) return res.json({ success: true, onnet: false });
+        const cfg = await getXameTelPersonalCfg();
+        return res.json({ success: true, onnet: true, rate: cfg.onnetRate });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
 // XAMETEL_CONFIG_V1: what the app needs to draw XameTel options; the server decides, the app displays
 app.get('/api/xametel/config', async (req, res) => {
     try {
