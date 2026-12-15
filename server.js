@@ -5337,7 +5337,13 @@ function flushPendingIceCandidates(userId, socketId) {
     }
 }
 
-function findSocketId(userId) {
+function findSocketId(userId) { // MULTI_INSTANCE_ROUTE_V1: this copy first; else, with Redis on, the user's room on another copy
+    const local = findSocketIdLocal(userId);
+    if (local) return local;
+    if (sharedRedis && userId && onlineUsers.remote && onlineUsers.remote.has(userId)) return 'user:' + userId;
+    return undefined;
+}
+function findSocketIdLocal(userId) { // MULTI_INSTANCE_ROUTE_V1: the original lookup, unchanged (this copy only)
     const socketId = userToSocketMap.get(userId);
     if (!socketId) return undefined;
 
