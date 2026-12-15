@@ -1001,10 +1001,12 @@ async function loadPersonal() {
   const r = await xpCall('GET', '/api/admin/xametel/personal');
   if (!r) return;
   if (!r.success) { msg.textContent = r.message || 'Could not load.'; return; }
-  xpFill(r); xpRenderLines(r.lines);
+  xpFill(r); xpLoaded = true; // XAMETEL_SAVE_GUARD_V1 xpRenderLines(r.lines);
   msg.textContent = 'Loaded. ' + (r.lines || []).length + ' personal line(s).';
 }
+let xpLoaded = false; // XAMETEL_SAVE_GUARD_V1: Save is refused until the current settings were loaded on this page
 async function savePersonal() {
+  if (!xpLoaded) { document.getElementById('xp-msg').textContent = 'Tap "Load current" first, so Save keeps the current settings.'; return; }
   const msg = document.getElementById('xp-msg');
   if (document.getElementById('xp-enabled').dataset.loaded !== '1') { msg.textContent = 'Tap Load current first.'; return; }
   const num = function (id) { const v = document.getElementById(id).value.trim(); return v === '' ? undefined : Number(v); };
