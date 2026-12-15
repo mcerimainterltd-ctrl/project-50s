@@ -6478,7 +6478,7 @@ app.post('/api/send-contact-request', async (req, res) => {
         const senderName = sender.preferredName || `${sender.firstName} ${sender.lastName}`;
         recipient.contactRequests.push({ fromId: userId, fromName: senderName, fromPic: sender.profilePic || '', sentAt: new Date(), status: 'pending' });
         await recipient.save();
-        const recipientSocket = userToSocketMap.get(contactId);
+        const recipientSocket = findSocketId(contactId); // MULTI_INSTANCE_ROUTE_V2
         if (recipientSocket) {
             io.to(recipientSocket).emit('contact_request', { fromId: userId, fromName: senderName, fromPic: sender.profilePic || '', sentAt: new Date().toISOString() });
         }
@@ -6530,7 +6530,7 @@ app.post('/api/accept-contact-request', async (req, res) => {
         if (!requester.contacts.some(c => c.contactId?.toString() === acceptor._id.toString()))
             requester.contacts.push({ contactId: acceptor._id, addedAt: new Date() });
         await Promise.all([acceptor.save(), requester.save()]);
-        const requesterSocket = userToSocketMap.get(fromId);
+        const requesterSocket = findSocketId(fromId); // MULTI_INSTANCE_ROUTE_V2
         if (requesterSocket) {
             const acceptorName = acceptor.preferredName || `${acceptor.firstName} ${acceptor.lastName}`;
             io.to(requesterSocket).emit('contact_request_accepted', { byId: userId, byName: acceptorName, byPic: acceptor.profilePic || '' });
@@ -8147,7 +8147,8 @@ io.on('connection', (socket) => {
             // Broadcast to all online members
             group.members.forEach(m => {
                 if (m.userId !== senderId) {
-                    const sid = [...socketToUserMap.entries()].find(([, uid]) => uid === m.userId)?.[0];
+                    const sid = [...socketToUserMap.entries()].find(([, uid]) => uid === m.userId)?.[0]; // MULTI_INSTANCE_ROUTE_V2
+                    if (!sid) { const rs = findSocketId(m.userId); if (rs) io.to(rs).emit('group:message', { groupId, message: { ...saved.toObject(), id: String(saved._id) } }); }
                     for (const [sid2, uid2] of socketToUserMap.entries()) {
                         if (uid2 === m.userId) io.to(sid2).emit('group:message', { groupId, message: { ...saved.toObject(), id: String(saved._id) } });
                     }
@@ -8208,7 +8209,7 @@ io.on('connection', (socket) => {
             if (!g) return;
             g.members.forEach(m => {
                 if (m.userId !== userId) {
-                    const sid = [...socketToUserMap.entries()].find(([, uid]) => uid === m.userId)?.[0];
+                    const sid = [...socketToUserMap.entries()].find(([, uid]) => uid === m.userId)?.[0] || findSocketId(m.userId); // MULTI_INSTANCE_ROUTE_V2
                     if (sid) io.to(sid).emit('group:typing', { groupId, userId, name });
                 }
             });
@@ -18687,7 +18688,7 @@ app.post('/api/discover/collab/request', memoryUpload.single('media'), async (re
         post.pendingCollabMedia = mediaUrl;
         post.pendingCollabType  = req.body.mediaType || 'image';
         await post.save();
-        const authorSocket = userToSocketMap.get(post.authorId);
+        const authorSocket = findSocketId(post.authorId); // MULTI_INSTANCE_ROUTE_V2
         if (authorSocket) {
             io.to(authorSocket).emit('collab_request', {
                 postId, postTitle: post.title, mediaUrl,
@@ -18732,7 +18733,7 @@ app.post('/api/discover/collab/accept', async (req, res) => {
             await awardCoins(authorId, 50, 'collab_accepted', 'Collab post accepted');
             await awardCoins(requesterId, 50, 'collab_accepted', 'Your collab was accepted');
         } catch(_) {}
-        const requesterSocket = userToSocketMap.get(requesterId);
+        const requesterSocket = findSocketId(requesterId); // MULTI_INSTANCE_ROUTE_V2
         if (requesterSocket) {
             io.to(requesterSocket).emit('collab_accepted', {
                 threadId, postId,
@@ -18774,7 +18775,7 @@ app.post('/api/discover/collab/thread/:threadId/send', async (req, res) => {
         thread.messages.push(msg);
         await thread.save();
         const otherId = thread.authorId === userId ? thread.requesterId : thread.authorId;
-        const otherSocket = userToSocketMap.get(otherId);
+        const otherSocket = findSocketId(otherId); // MULTI_INSTANCE_ROUTE_V2
         if (otherSocket) {
             io.to(otherSocket).emit('collab_message', { threadId, message: msg });
         }
@@ -18795,7 +18796,7 @@ app.post('/api/discover/collab/authorize', async (req, res) => {
         thread.status = 'authorized';
         await thread.save();
         // Notify requester
-        const requesterSocket = userToSocketMap.get(thread.requesterId);
+        const requesterSocket = findSocketId(thread.requesterId); // MULTI_INSTANCE_ROUTE_V2
         if (requesterSocket) {
             io.to(requesterSocket).emit('collab_authorized', {
                 threadId, postId: thread.postId, postTitle: thread.postTitle });
@@ -18892,7 +18893,7 @@ app.post('/api/discover/collab/submit', memoryUpload.single('media'), async (req
         io.emit('collab_updated', { postId: post.postId, isCollabOpen: post.isCollabOpen });
 
         // Notify author — points at the new remix post, not the reopened original
-        const authorSocket = userToSocketMap.get(thread.authorId);
+        const authorSocket = findSocketId(thread.authorId); // MULTI_INSTANCE_ROUTE_V2
         if (authorSocket) {
             io.to(authorSocket).emit('collab_submitted', {
                 threadId, postId: remixPostId, postTitle: thread.postTitle, requesterId });
@@ -19352,7 +19353,7 @@ app.post('/api/discover/collab/cancel', async (req, res) => {
         }
 
         io.emit('collab_updated', { postId, isCollabOpen: post.isCollabOpen });
-        const otherSocket = otherId ? userToSocketMap.get(otherId) : null;
+        const otherSocket = otherId ? findSocketId(otherId) : null; // MULTI_INSTANCE_ROUTE_V2
         if (otherSocket) {
             io.to(otherSocket).emit('collab_cancelled', { postId, threadId: threadId || '', cancelledBy: userId });
         }
