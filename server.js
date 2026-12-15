@@ -10403,6 +10403,9 @@ async function releaseXameTelNumber(callSid, twilioFromSid = null) {
 
 // ── PSTN Call API ─────────────────────────────────────────────────────────
 // XAMETEL_COUNTRY_V1: billing country is derived from the dialed number, never trusted from the request
+// XAMETEL_NANP_SERVER_V1: North American area codes that are not the United States
+const XT_NANP_CARIB = new Set(['242','246','264','268','284','340','345','441','473','649','658','664','670','671','684','721','758','767','784','787','809','829','849','868','869','876','939']);
+const XT_NANP_CA = new Set(['204','226','236','249','250','257','263','289','306','343','354','365','367','368','382','387','403','416','418','428','431','437','438','450','460','468','474','506','514','519','548','579','581','584','587','604','613','639','647','672','683','705','709','742','753','778','780','782','807','819','825','867','873','879','902','905']);
 function xameTelCountryFromNumber(to) {
     const n = String(to || '');
     if (!/^\+[1-9]\d{6,14}$/.test(n)) return null;
@@ -10410,7 +10413,13 @@ function xameTelCountryFromNumber(to) {
     if (/^\+234\d{8,10}$/.test(n)) return 'NG';
     if (/^\+233\d{9}$/.test(n)) return 'GH';
     if (/^\+254\d{9}$/.test(n)) return 'KE';
-    if (/^\+1(?!900|976|[2-9]11)[2-9]\d{2}[2-9]\d{6}$/.test(n)) return 'US';
+    if (/^\+1(?!900|976|[2-9]11)[2-9]\d{2}[2-9]\d{6}$/.test(n)) {
+        // XAMETEL_NANP_SERVER_V1: +1 is shared; Caribbean area codes are not US-priced (refused), Canada uses its own CA rate
+        const area = n.slice(2, 5);
+        if (XT_NANP_CARIB.has(area)) return null;
+        if (XT_NANP_CA.has(area)) return PSTN_RATES.CA ? 'CA' : null;
+        return 'US';
+    }
     return null;
 }
 
