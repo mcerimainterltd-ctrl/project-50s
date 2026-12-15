@@ -130,6 +130,29 @@ const io = new Server(server, {
     upgradeTimeout:  30000,
     maxHttpBufferSize: 1e8
 });
+// MULTI_INSTANCE_REDIS_V1: Socket.IO Redis adapter, so events reach users on any server copy.
+// Off until REDIS_URL is set; any failure keeps the server running as a single copy.
+let sharedRedis = null; // shared Redis client for later steps (presence, call setup)
+if (process.env.REDIS_URL) {
+    (async () => {
+        try {
+            const { createClient } = require('redis');
+            const { createAdapter } = require('@socket.io/redis-adapter');
+            const pub = createClient({ url: process.env.REDIS_URL });
+            const sub = pub.duplicate();
+            pub.on('error', (e) => console.error('MULTI_INSTANCE_REDIS_V1 pub error:', e.message));
+            sub.on('error', (e) => console.error('MULTI_INSTANCE_REDIS_V1 sub error:', e.message));
+            await Promise.all([pub.connect(), sub.connect()]);
+            io.adapter(createAdapter(pub, sub));
+            sharedRedis = pub;
+            console.log('MULTI_INSTANCE_REDIS_V1 Socket.IO Redis adapter ON');
+        } catch (e) {
+            console.error('MULTI_INSTANCE_REDIS_V1 adapter not started, running as a single copy:', e.message);
+        }
+    })();
+} else {
+    console.log('MULTI_INSTANCE_REDIS_V1 off (no REDIS_URL): single-copy mode');
+}
 
 // Capture raw bytes for Monnify webhook signature verification BEFORE the
 // global JSON parser below consumes the request stream.
