@@ -44,7 +44,7 @@ function connectSocket() {
     socket = io(serverURL, {
       query:                  { userId: USER.xameId },
       auth:                   { token: sessionToken },
-      transports:             ['polling', 'websocket'],
+      transports:             ['websocket'], // MULTI_INSTANCE_WS_V1: WebSocket only, so any server copy can hold the connection (Render has no sticky sessions)
       path:                   '/socket.io/',
       reconnection:           true,
       reconnectionDelay:      1000,
