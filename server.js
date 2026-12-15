@@ -10389,9 +10389,12 @@ app.get('/api/pstn/token/:userId', async (req, res) => {
         if (routeParam === 'sip') xtAppParams.Route = 'sip';
         if (String(req.query.cid || '').toLowerCase() === 'personal') xtAppParams.CallerIdMode = 'personal';
         const xtOwnsLine = xameTelPersonalEnabled() && !!(await XameTelNumber.exists({ status: 'owned', ownerXameId: String(userId) }));
-        const voiceGrant = new VoiceGrant(Object.keys(xtAppParams).length
+        const xtGrantOpts = Object.keys(xtAppParams).length
             ? { outgoingApplicationSid: appSid, outgoingApplicationParams: xtAppParams, incomingAllow: xtOwnsLine }
-            : { outgoingApplicationSid: appSid, incomingAllow: xtOwnsLine });
+            : { outgoingApplicationSid: appSid, incomingAllow: xtOwnsLine };
+        // XAMETEL_PUSH_CRED_V1: incoming calls need the FCM push credential so Twilio can wake the owner's phone
+        if (xtOwnsLine && process.env.TWILIO_PUSH_CREDENTIAL_SID) xtGrantOpts.pushCredentialSid = process.env.TWILIO_PUSH_CREDENTIAL_SID;
+        const voiceGrant = new VoiceGrant(xtGrantOpts);
         token.addGrant(voiceGrant);
         res.json({ success: true, token: token.toJwt() });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
