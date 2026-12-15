@@ -504,6 +504,10 @@
         <div class="field" style="flex:1"><label class="label">UK PRICE (NGN / month)</label><input type="number" id="xp-price-gb" class="input" min="1" max="1000000"></div>
         <div class="field" style="flex:1"><label class="label">US COST (NGN / month)</label><input type="number" id="xp-cost-us" class="input" min="0" max="1000000"></div><!-- XAMETEL_NUMBER_REVENUE_V1 -->
       </div>
+      <div style="display:flex;gap:8px"><!-- XAMETEL_ONNET_V1 -->
+        <div class="field" style="flex:1"><label class="label">ON-NET RATE (NGN / min, XameTel to XameTel)</label><input type="number" id="xp-onnet-rate" class="input" min="1" max="50000"></div>
+        <div class="field" style="flex:1"><label class="label">ON-NET COST (NGN / min)</label><input type="number" id="xp-onnet-est" class="input" min="0" max="50000"></div>
+      </div>
       <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-uk"> UK numbers on sale (shows "Coming soon" until the identity step is built)</label></div>
       <div style="display:flex;gap:8px">
         <div class="field" style="flex:1"><label class="label">GRACE DAYS (unpaid renewal)</label><input type="number" id="xp-grace" class="input" min="1" max="30"></div>
@@ -929,6 +933,8 @@ function xpFill(r) {
   document.getElementById('xp-grace').value = st.graceDays || '';
   document.getElementById('xp-retries').value = (st.retries != null ? st.retries : '');
   document.getElementById('xp-cost-us').value = (st.costUS != null ? st.costUS : ''); // XAMETEL_NUMBER_REVENUE_V1
+  document.getElementById('xp-onnet-rate').value = (st.onnetRate != null ? st.onnetRate : ''); // XAMETEL_ONNET_V1
+  document.getElementById('xp-onnet-est').value = (st.onnetEst != null ? st.onnetEst : '');
   document.getElementById('xp-enabled').dataset.loaded = '1';
 }
 function xpRenderLines(lines) {
@@ -969,7 +975,7 @@ async function savePersonal() {
     enabled: document.getElementById('xp-enabled').checked,
     public: document.getElementById('xp-public').checked,
     ukEnabled: document.getElementById('xp-uk').checked,
-    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us')
+    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us'), onnetRate: num('xp-onnet-rate'), onnetEst: num('xp-onnet-est')
   };
   if (body.enabled && !(body.priceUS > 0)) { msg.textContent = 'Set a US price before enabling personal lines.'; return; }
   if (!confirm('Save personal-line settings? They apply at once.')) return;

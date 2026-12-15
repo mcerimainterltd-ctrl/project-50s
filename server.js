@@ -1987,7 +1987,9 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalRetries: { type: Number, default: null },
     personalEnabled: { type: Boolean, default: null }, // XAMETEL_PERSONAL_ADMIN_V1
     personalPublic: { type: Boolean, default: null },
-    personalCostUS: { type: Number, default: null } // XAMETEL_NUMBER_REVENUE_V1: provider cost per US number per month (NGN)
+    personalCostUS: { type: Number, default: null }, // XAMETEL_NUMBER_REVENUE_V1: provider cost per US number per month (NGN)
+    personalOnnetRate: { type: Number, default: null }, // XAMETEL_ONNET_V1
+    personalOnnetEst: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10075,7 +10077,7 @@ async function recordXameTelNumberRevenue(xameId, ref, phone, price, kind) {
 
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS };
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst };
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10106,6 +10108,7 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         if (!num('graceDays', 'personalGraceDays', 1, 30)) return res.status(400).json({ success: false, message: 'Grace days must be from 1 to 30.' });
         if (!num('retries', 'personalRetries', 0, 2)) return res.status(400).json({ success: false, message: 'Retries must be 0, 1 or 2.' });
         if (!num('costUS', 'personalCostUS', 0, 1000000)) return res.status(400).json({ success: false, message: 'Cost must be from 0 to 1,000,000 NGN.' }); // XAMETEL_NUMBER_REVENUE_V1
+        if (!num('onnetRate', 'personalOnnetRate', 1, 50000) || !num('onnetEst', 'personalOnnetEst', 0, 50000)) return res.status(400).json({ success: false, message: 'On-net rate must be 1-50,000 and its cost 0-50,000 NGN.' }); // XAMETEL_ONNET_V1
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         await refreshXameTelPersonalSwitch();
@@ -10219,7 +10222,7 @@ app.get('/api/call-credits/rates', async (req, res) => {
 const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 async function getXameTelPersonalCfg() {
     const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
-        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725) };
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725), onnetRate: Number(process.env.XAMETEL_ONNET_RATE || 100), onnetEst: Number(process.env.XAMETEL_ONNET_EST || 15) };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d) {
@@ -10228,6 +10231,8 @@ async function getXameTelPersonalCfg() {
             if (typeof d.personalUkEnabled === 'boolean') out.ukEnabled = d.personalUkEnabled;
             if (typeof d.personalPublic === 'boolean') out.public = d.personalPublic; // XAMETEL_PERSONAL_ADMIN_V1
             if (typeof d.personalCostUS === 'number' && d.personalCostUS >= 0) out.costUS = d.personalCostUS; // XAMETEL_NUMBER_REVENUE_V1
+            if (typeof d.personalOnnetRate === 'number' && d.personalOnnetRate > 0) out.onnetRate = d.personalOnnetRate; // XAMETEL_ONNET_V1
+            if (typeof d.personalOnnetEst === 'number' && d.personalOnnetEst >= 0) out.onnetEst = d.personalOnnetEst;
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
             if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
@@ -10716,6 +10721,27 @@ app.post('/api/pstn/voice', async (req, res) => {
         }
 
         rate = (await getXameTelRates())[countryCode].rate; // XAMETEL_US_RATES_V1
+        // XAMETEL_ONNET_V1: a number owned by another XameTel user is called app to app (no phone network), at the on-net rate
+        const xtOnLine = xameTelPersonalEnabled() ? await XameTelNumber.findOne({ phoneNumber: to, status: 'owned' }).lean() : null;
+        if (xtOnLine && xtOnLine.ownerXameId && String(xtOnLine.ownerXameId) !== String(identity) && /^[A-Za-z0-9_-]{1,64}$/.test(String(xtOnLine.ownerXameId))) {
+            const ocfg = await getXameTelPersonalCfg();
+            rate = ocfg.onnetRate;
+            const oCredits = await CallCredits.findOne({ xameId: identity });
+            if (!oCredits || oCredits.balance < rate) return twiml('<Say>Insufficient call credits.</Say><Hangup/>');
+            const oTimeLimit = Math.min(Math.floor(oCredits.balance / rate) * 60, 14400, parseInt(process.env.XAMETEL_MAX_CALL_SECONDS || '14400', 10) || 14400);
+            oCredits.balance -= rate;
+            oCredits.transactions.push({ id: require('uuid').v4(), type: 'debit', amount: -rate, label: 'XameTel call to ' + to, ref: callSid, ts: new Date() });
+            await oCredits.save();
+            creditsDebited = true;
+            await new CallHistory({ callId: callSid, callerId: identity, recipientId: to, pstnRoute: 'onnet', pstnRate: rate, pstnEstCost: ocfg.onnetEst,
+                callType: 'voice', status: 'pending', type: 'pstn', pstnCountryCode: countryCode }).save();
+            historyPersisted = true;
+            const callerLine = await XameTelNumber.findOne({ ownerXameId: String(identity), status: 'owned' }).select('phoneNumber').lean();
+            const cidAttr = callerLine && /^\+\d{8,15}$/.test(callerLine.phoneNumber) ? ' callerId="' + callerLine.phoneNumber + '"' : '';
+            console.log('XAMETEL_ONNET_V1 call=' + callSid + ' to=' + to + ' owner=' + xtOnLine.ownerXameId + ' rate=' + rate);
+            const oBase = process.env.SERVER_URL || 'https://app.xamepage.com';
+            return twiml('<Dial timeout="30" timeLimit="' + oTimeLimit + '" answerOnBridge="true" action="' + oBase + '/api/pstn/inbound-done" method="POST"' + cidAttr + '><Client>' + xtOnLine.ownerXameId + '</Client></Dial>');
+        }
         // XAMETEL_SIP_RATE_V1: SIP calls to Nigeria use the admin-set SIP rate
         let useSip = false; // XAMETEL_UK_PROVIDER_V1: Route=sip means the UK provider, honoured as UK or refused, never silently billed as US
         let sipEst = 0;
@@ -10914,7 +10940,7 @@ app.post('/api/pstn/inbound', async (req, res) => {
 });
 
 // XAMETEL_INBOUND_V1: after the owner's app rang; anything but a completed call gets a short message
-app.post('/api/pstn/inbound-done', (req, res) => {
+app.post('/api/pstn/inbound-done', async (req, res) => {
     res.set('Content-Type', 'text/xml');
     const send = (inner) => res.send('<?xml version="1.0" encoding="UTF-8"?><Response>' + inner + '</Response>');
     try {
@@ -10928,6 +10954,8 @@ app.post('/api/pstn/inbound-done', (req, res) => {
         const st = String(req.body.DialCallStatus || '');
         console.log('XAMETEL_INBOUND_V1 done call=' + String(req.body.CallSid || '') + ' status=' + st);
         if (st === 'completed') return send('<Hangup/>');
+        // XAMETEL_ONNET_V1: an unanswered on-net call is never charged (no history exists for calls from ordinary phones, so this is a no-op there)
+        try { await CallHistory.updateOne({ callId: String(req.body.CallSid || ''), pstnRoute: 'onnet' }, { $set: { pstnNoCharge: true } }); } catch (_) {}
         return send('<Say>The person you are calling is not available. Please try again later.</Say><Hangup/>');
     } catch (err) {
         return send('<Hangup/>');
@@ -11069,9 +11097,9 @@ app.post('/api/pstn/status', async (req, res) => {
                 await credits.save({ session });
                 if (finalCost > 0) { // XAMETEL_REVENUE_V1: one platform-ledger entry per settled call (estimated Twilio cost)
                     const mins = Math.ceil(duration / 60);
-                    const estCost = mins * ((history.pstnRoute === 'sip' && history.pstnEstCost != null) ? history.pstnEstCost : (XAMETEL_EST_COST[history.pstnCountryCode] || 0)); // XAMETEL_SIP_RATE_V1
+                    const estCost = mins * (((history.pstnRoute === 'sip' || history.pstnRoute === 'onnet') && history.pstnEstCost != null) /* XAMETEL_ONNET_V1 */ ? history.pstnEstCost : (XAMETEL_EST_COST[history.pstnCountryCode] || 0)); // XAMETEL_SIP_RATE_V1
                     const isTest = (await getXameTelTestIds()).includes(String(history.callerId)); // XAMETEL_TEST_IDS_V1
-                    await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: (isTest ? 'xametel_pstn_test' : 'xametel_pstn') + (history.pstnRoute === 'sip' ? '_uk' : ''), /* XAMETEL_LEDGER_ROUTE_V1 */
+                    await PlatformRevenue.create([{ userId: history.callerId, txRef: callSid, type: (isTest ? 'xametel_pstn_test' : 'xametel_pstn') + (history.pstnRoute === 'sip' ? '_uk' : (history.pstnRoute === 'onnet' ? '_onnet' : '')), /* XAMETEL_LEDGER_ROUTE_V1 */
                         amount: finalCost, flwFee: estCost, userFee: finalCost, ourMargin: finalCost - estCost, currency: 'NGN' }], { session });
                     if (!isTest && estCost > 0 && finalCost - estCost > 0 && process.env.XAMETEL_PLATFORM_CREDIT === 'true') { // XAMETEL_PLATFORM_CREDIT_V1: margin credited to the platform wallet in the same transaction
                         const marginNow = finalCost - estCost;
