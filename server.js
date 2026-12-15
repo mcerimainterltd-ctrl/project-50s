@@ -10493,26 +10493,13 @@ async function getXameTelPersonalNumber(xameId) {
 }
 
 async function acquireXameTelNumber(userId) {
+    // XAMETEL_POOL_SHARED_V1: the general number is shared by any number of simultaneous calls. Picking it never locks it;
+    // the least-recently-used pool number is chosen so calls spread across the pool, and numbers left 'assigned' by an
+    // old crash are reused. Owned/pending personal lines are never picked. Billing uses CallHistory, not this record.
     return XameTelNumber.findOneAndUpdate(
-        {
-            status: 'available',
-            'capabilities.voice': true
-        },
-        {
-            $set: {
-                status: 'assigned',
-                assignedXameId: userId,
-                currentCallSid: null,
-                updatedAt: new Date()
-            }
-        },
-        {
-            sort: {
-                lastUsedAt: 1,
-                createdAt: 1
-            },
-            new: true
-        }
+        { status: { $in: ['available', 'assigned'] }, 'capabilities.voice': true },
+        { $set: { status: 'available', assignedXameId: userId, lastUsedAt: new Date(), updatedAt: new Date() } },
+        { sort: { lastUsedAt: 1, createdAt: 1 }, new: true }
     );
 }
 
@@ -10838,7 +10825,7 @@ app.post('/api/pstn/voice', async (req, res) => {
             return twiml('<Say>Calling is temporarily unavailable.</Say><Hangup/>');
         }
         const bound = await XameTelNumber.updateOne(
-            { _id: allocatedNumber._id, status: 'assigned', assignedXameId: identity },
+            { _id: allocatedNumber._id, status: { $in: ['available', 'assigned'] } }, // XAMETEL_POOL_SHARED_V1: pool numbers only, never a personal line
             { $set: { currentCallSid: callSid, lastUsedAt: new Date(), updatedAt: new Date() } }
         );
         if (!xtPersonal && bound.modifiedCount !== 1) throw new Error('Failed to bind XameTel number'); // XAMETEL_PERSONAL_V1: personal lines are not bound like pool numbers
@@ -11112,6 +11099,7 @@ app.post('/api/pstn/status', async (req, res) => {
                 await XameTelNumber.updateOne(
                     {
                         twilioSid: history.twilioFromSid,
+                        status: { $in: ['available', 'assigned'] }, /* XAMETEL_POOL_SHARED_V1 */
                         currentCallSid: callSid
                     },
                     {
@@ -11201,6 +11189,7 @@ app.post('/api/pstn/status', async (req, res) => {
                 await XameTelNumber.updateOne(
                     {
                         twilioSid: history.twilioFromSid,
+                        status: { $in: ['available', 'assigned'] }, /* XAMETEL_POOL_SHARED_V1 */
                         currentCallSid: callSid
                     },
                     {
