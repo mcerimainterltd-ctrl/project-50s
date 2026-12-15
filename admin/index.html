@@ -515,6 +515,7 @@
       </div>
       <div><!-- XAMETEL_ADMIN_V2 -->
         <div class="field"><label class="label">STAFF ALERT ACCOUNTS (XameIDs, comma-separated)</label><input type="text" id="xp-alert-ids" class="input" placeholder="e.g. 058476230554" autocomplete="off"><div id="xp-alert-env" style="font-size:11px;opacity:.7;margin-top:4px"></div></div>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px"><input type="checkbox" id="xp-ice" style="margin-top:3px"> <span>Call relays (TURN) for XameMessenger calls. Keep ON: when off, calls on most mobile networks have no audio.</span></label><!-- CALL_RELAY_V1 -->
         <div class="field"><label class="label">YOUR NAME (for the change log, this device)</label><input type="text" id="xp-admin-name" class="input" maxlength="40" autocomplete="off"></div>
       </div>
       <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-uk"> UK numbers on sale (shows "Coming soon" until the identity step is built)</label></div>
@@ -955,6 +956,7 @@ function xpFill(r) {
   document.getElementById('xp-lim-conc').value = (st.limitConcurrent != null ? st.limitConcurrent : '');
   document.getElementById('xp-lim-search').value = (st.limitSearchHourly != null ? st.limitSearchHourly : '');
   document.getElementById('xp-alert-ids').value = st.alertIds || ''; // XAMETEL_ADMIN_V2
+  document.getElementById('xp-ice').checked = st.iceRelay !== false; // CALL_RELAY_V1
   document.getElementById('xp-alert-env').textContent = st.alertIds ? 'Using the accounts above.' : (st.alertIdsEnv ? ('Box empty: using the Render setting (' + st.alertIdsEnv + ').') : 'None set: only line owners are notified.');
   try { if (!document.getElementById('xp-admin-name').value) document.getElementById('xp-admin-name').value = localStorage.getItem('xpAdminName') || ''; } catch (e) {}
   document.getElementById('xp-enabled').dataset.loaded = '1';
@@ -1014,7 +1016,7 @@ async function savePersonal() {
     enabled: document.getElementById('xp-enabled').checked,
     public: document.getElementById('xp-public').checked,
     ukEnabled: document.getElementById('xp-uk').checked,
-    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us'), onnetRate: num('xp-onnet-rate'), onnetEst: num('xp-onnet-est'), limitDailyCalls: num('xp-lim-daily'), limitConcurrent: num('xp-lim-conc'), limitSearchHourly: num('xp-lim-search'), alertIds: document.getElementById('xp-alert-ids').value.trim()
+    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us'), onnetRate: num('xp-onnet-rate'), onnetEst: num('xp-onnet-est'), limitDailyCalls: num('xp-lim-daily'), limitConcurrent: num('xp-lim-conc'), limitSearchHourly: num('xp-lim-search'), alertIds: document.getElementById('xp-alert-ids').value.trim(), iceRelay: document.getElementById('xp-ice').checked /* CALL_RELAY_V1 */
   };
   if (body.enabled && !(body.priceUS > 0)) { msg.textContent = 'Set a US price before enabling personal lines.'; return; }
   if (!confirm('Save personal-line settings? They apply at once.')) return;

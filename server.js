@@ -2017,7 +2017,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalLimitDaily: { type: Number, default: null }, // XAMETEL_LIMITS_V1
     personalLimitConcurrent: { type: Number, default: null },
     personalLimitSearch: { type: Number, default: null },
-    adminAlertIds: { type: String, default: null } // XAMETEL_ADMIN_V2
+    adminAlertIds: { type: String, default: null }, // XAMETEL_ADMIN_V2
+    iceRelayEnabled: { type: Boolean, default: null } // CALL_RELAY_V1
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10137,8 +10138,20 @@ async function xtNotify(xameId, text) {
 }
 // XAMETEL_ADMIN_V2: staff alert accounts set in the Admin Console (Render XAMETEL_ADMIN_ALERT_IDS is the fallback when the box is empty)
 let _xtAlertIdsDb = null;
+let _xtIceDb = null; // CALL_RELAY_V1: Admin Console relay switch (null = not set)
+function xtIceRelayOn() { // CALL_RELAY_V1: default ON; Render TWILIO_ICE_ENABLED=false only turns it off when the Console has no value
+    if (typeof _xtIceDb === 'boolean') return _xtIceDb;
+    return process.env.TWILIO_ICE_ENABLED !== 'false';
+}
+let _xtIceAlertAt = 0;
+function xtIceAlert(e) { // CALL_RELAY_V1: tell staff when Twilio relays fail (once an hour per server copy)
+    const now = Date.now(); if (now - _xtIceAlertAt < 3600000) return; _xtIceAlertAt = now;
+    const why = (e && e.message) ? e.message : String(e);
+    console.error('CALL_RELAY_V1 relay credentials failed:', why);
+    for (const id of xtAdminAlertIds()) xtNotify(id, 'XamePage call relays failed (' + why.slice(0, 120) + '). Calls on mobile data may have no audio. Check the Twilio balance and keys.').catch(() => {});
+}
 async function xtRefreshAlertIds() {
-    try { const d = await XameTelSetting.findOne({ key: 'sip' }).select('adminAlertIds').lean(); _xtAlertIdsDb = (d && typeof d.adminAlertIds === 'string') ? d.adminAlertIds : null; }
+    try { const d = await XameTelSetting.findOne({ key: 'sip' }).select('adminAlertIds iceRelayEnabled').lean(); _xtAlertIdsDb = (d && typeof d.adminAlertIds === 'string') ? d.adminAlertIds : null; _xtIceDb = (d && typeof d.iceRelayEnabled === 'boolean') ? d.iceRelayEnabled : null; /* CALL_RELAY_V1 */ }
     catch (e) { console.warn('XAMETEL_ADMIN_V2 alert ids refresh failed:', e.message); }
 }
 setTimeout(() => { xtRefreshAlertIds(); }, 5000).unref();
@@ -10206,7 +10219,7 @@ setTimeout(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xa
 
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly, alertIds: _xtAlertIdsDb || '', alertIdsEnv: String(process.env.XAMETEL_ADMIN_ALERT_IDS || '') };
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly, alertIds: _xtAlertIdsDb || '', alertIdsEnv: String(process.env.XAMETEL_ADMIN_ALERT_IDS || ''), iceRelay: xtIceRelayOn() }; // CALL_RELAY_V1
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10228,7 +10241,7 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
             if (b[k] === undefined || b[k] === null || b[k] === '') return true;
             const v = Number(b[k]); if (!Number.isFinite(v) || v < lo || v > hi) return false; upd[f] = Math.floor(v); return true;
         };
-        if (!bool('enabled', 'personalEnabled') || !bool('public', 'personalPublic') || !bool('ukEnabled', 'personalUkEnabled')) {
+        if (!bool('enabled', 'personalEnabled') || !bool('public', 'personalPublic') || !bool('ukEnabled', 'personalUkEnabled') || !bool('iceRelay', 'iceRelayEnabled')) { // CALL_RELAY_V1
             return res.status(400).json({ success: false, message: 'Switches must be true or false.' });
         }
         if (!num('priceUS', 'personalPriceUS', 1, 1000000) || !num('priceGB', 'personalPriceGB', 1, 1000000)) {
@@ -18101,7 +18114,7 @@ app.post('/api/wallet/transfer', async (req, res) => {
 app.get('/api/ice-servers', async (req, res) => {
     try {
         // XAMETEL_ICE_GATE_V1: Twilio TURN only when TWILIO_ICE_ENABLED=true
-        if (!twilioClient || process.env.TWILIO_ICE_ENABLED !== 'true') {
+        if (!twilioClient || !xtIceRelayOn()) { // CALL_RELAY_V1: Admin Console switch, default on
             return res.json({ iceServers: [
                 { urls: 'stun:stun.l.google.com:19302' },
                 { urls: 'stun:stun1.l.google.com:19302' }
@@ -18111,7 +18124,8 @@ app.get('/api/ice-servers', async (req, res) => {
         return res.json({ iceServers: token.iceServers });
     } catch (e) {
         console.error('ICE token error:', e);
-        return res.status(500).json({ error: 'Failed to get ICE servers' });
+        xtIceAlert(e); // CALL_RELAY_V1: alert staff, still give STUN so calls connect where possible
+        return res.json({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] });
     }
 });
 
