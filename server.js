@@ -5228,7 +5228,45 @@ app.use('/media/profile_pics',   express.static(profilePicsDir));
 // ONLINE USER STATE
 // ============================================================
 
-const onlineUsers          = new Set();
+// MULTI_INSTANCE_PRESENCE_V1: same Set API as before; with Redis on it also covers users connected to other server copies.
+const XAME_INSTANCE_ID = (process.env.RENDER_INSTANCE_ID || require('os').hostname()) + ':' + process.pid;
+const XP_INST_KEY = 'presence:inst:' + XAME_INSTANCE_ID;
+class SharedOnlineSet extends Set {
+    constructor() { super(); this.remote = new Set(); }
+    _all() { if (this.remote.size === 0) return null; const u = new Set(super.values()); for (const v of this.remote) u.add(v); return u; }
+    has(v) { return super.has(v) || this.remote.has(v); }
+    get size() { const a = this._all(); return a ? a.size : super.size; }
+    values() { const a = this._all(); return a ? a.values() : super.values(); }
+    keys() { return this.values(); }
+    entries() { const a = this._all(); return a ? a.entries() : super.entries(); }
+    [Symbol.iterator]() { return this.values(); }
+    forEach(cb, t) { for (const v of this.values()) cb.call(t, v, v, this); }
+    localHas(v) { return super.has(v); }
+    localValues() { return Array.from(super.values()); }
+    add(v) { super.add(v); if (sharedRedis && v) sharedRedis.sAdd(XP_INST_KEY, String(v)).catch(() => {}); return this; }
+    delete(v) { const r = super.delete(v); if (sharedRedis && v) sharedRedis.sRem(XP_INST_KEY, String(v)).catch(() => {}); return r; }
+}
+const onlineUsers = new SharedOnlineSet();
+let _xpSyncBusy = false;
+async function xpPresenceSync() { // MULTI_INSTANCE_PRESENCE_V1: publish this copy's users, read the other copies'
+    if (!sharedRedis || _xpSyncBusy) return;
+    _xpSyncBusy = true;
+    try {
+        const mine = onlineUsers.localValues().map(String);
+        const m = sharedRedis.multi().del(XP_INST_KEY);
+        if (mine.length) m.sAdd(XP_INST_KEY, mine);
+        await m.expire(XP_INST_KEY, 45).sAdd('presence:instances', XAME_INSTANCE_ID).exec();
+        const insts = (await sharedRedis.sMembers('presence:instances')).filter(x => x !== XAME_INSTANCE_ID);
+        const live = [];
+        for (const inst of insts) { if (await sharedRedis.exists('presence:inst:' + inst)) live.push('presence:inst:' + inst); else await sharedRedis.sRem('presence:instances', inst); }
+        const remote = new Set(live.length ? await sharedRedis.sUnion(live) : []);
+        const changed = remote.size !== onlineUsers.remote.size || [...remote].some(v => !onlineUsers.remote.has(v));
+        onlineUsers.remote = remote;
+        if (changed) broadcastOnlineUsers();
+    } catch (e) { console.warn('MULTI_INSTANCE_PRESENCE_V1 sync error:', e.message); }
+    finally { _xpSyncBusy = false; }
+}
+setInterval(() => { xpPresenceSync(); }, 10000).unref();
 const activeCalls          = new Set(); // tracks xameIds currently in a call
 const userToSocketMap      = new Map();   // userId  → socketId
 const socketToUserMap      = new Map();   // socketId → userId
