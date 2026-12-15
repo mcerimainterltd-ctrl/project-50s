@@ -513,6 +513,10 @@
         <div class="field" style="flex:1;min-width:90px"><label class="label">CALLS AT ONCE</label><input type="number" id="xp-lim-conc" class="input" min="1" max="20"></div>
         <div class="field" style="flex:1;min-width:90px"><label class="label">SEARCHES / HOUR</label><input type="number" id="xp-lim-search" class="input" min="1" max="1000"></div>
       </div>
+      <div><!-- XAMETEL_ADMIN_V2 -->
+        <div class="field"><label class="label">STAFF ALERT ACCOUNTS (XameIDs, comma-separated)</label><input type="text" id="xp-alert-ids" class="input" placeholder="e.g. 058476230554" autocomplete="off"><div id="xp-alert-env" style="font-size:11px;opacity:.7;margin-top:4px"></div></div>
+        <div class="field"><label class="label">YOUR NAME (for the change log, this device)</label><input type="text" id="xp-admin-name" class="input" maxlength="40" autocomplete="off"></div>
+      </div>
       <div class="field"><label class="label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="xp-uk"> UK numbers on sale (shows "Coming soon" until the identity step is built)</label></div>
       <div style="display:flex;gap:8px">
         <div class="field" style="flex:1"><label class="label">GRACE DAYS (unpaid renewal)</label><input type="number" id="xp-grace" class="input" min="1" max="30"></div>
@@ -523,6 +527,8 @@
         <button class="btn btn-primary btn-full" onclick="savePersonal()">Save</button>
       </div>
       <button class="btn btn-full" style="margin-top:8px" onclick="xpBackfill()">Backfill number revenue</button><!-- XAMETEL_NUMBER_REVENUE_V1 -->
+      <button class="btn btn-full" style="margin-top:8px" onclick="xpLoadLog()">Show change log</button>
+      <div id="xp-log" style="font-size:12px;margin-top:8px;max-height:300px;overflow:auto"></div>
       <div id="xp-msg" style="margin-top:10px;font-size:13px"></div>
       <div class="sl" style="margin-top:12px">OWNED LINES</div>
       <div id="xp-lines" style="font-size:13px;color:#D1D5DB">Tap Load current.</div>
@@ -917,12 +923,17 @@ async function saveSipSettings() {
 }
 
 // XAMETEL_PERSONAL_ADMIN_V1: personal lines card logic
+function xpAdminName() { // XAMETEL_ADMIN_V2: who made the change, remembered on this device
+  try { const el = document.getElementById('xp-admin-name'); const v = ((el && el.value) || '').trim();
+    if (v) { localStorage.setItem('xpAdminName', v); return encodeURIComponent(v).slice(0, 120); }
+    return encodeURIComponent(localStorage.getItem('xpAdminName') || ''); } catch (e) { return ''; }
+}
 async function xpCall(method, path, body) {
   const msg = document.getElementById('xp-msg');
   const secret = document.getElementById('xt-secret').value.trim();
   if (!secret) { msg.textContent = 'Enter the admin secret in the box above first.'; return null; }
   try {
-    const res = await fetch(SERVER + path, { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(SERVER + path, { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret, 'x-admin-name': xpAdminName() }, body: body ? JSON.stringify(body) : undefined });
     return await res.json();
   } catch (e) { msg.textContent = 'Request failed: ' + e.message; return null; }
 }
@@ -943,6 +954,9 @@ function xpFill(r) {
   document.getElementById('xp-lim-daily').value = (st.limitDailyCalls != null ? st.limitDailyCalls : ''); // XAMETEL_LIMITS_V1
   document.getElementById('xp-lim-conc').value = (st.limitConcurrent != null ? st.limitConcurrent : '');
   document.getElementById('xp-lim-search').value = (st.limitSearchHourly != null ? st.limitSearchHourly : '');
+  document.getElementById('xp-alert-ids').value = st.alertIds || ''; // XAMETEL_ADMIN_V2
+  document.getElementById('xp-alert-env').textContent = st.alertIds ? 'Using the accounts above.' : (st.alertIdsEnv ? ('Box empty: using the Render setting (' + st.alertIdsEnv + ').') : 'None set: only line owners are notified.');
+  try { if (!document.getElementById('xp-admin-name').value) document.getElementById('xp-admin-name').value = localStorage.getItem('xpAdminName') || ''; } catch (e) {}
   document.getElementById('xp-enabled').dataset.loaded = '1';
 }
 function xpRenderLines(lines) {
@@ -967,6 +981,21 @@ async function xpBackfill() { // XAMETEL_NUMBER_REVENUE_V1
   if (!r) return;
   msg.textContent = r.success ? ('Backfill done: ' + r.recorded + ' new ' + (r.recorded === 1 ? 'entry' : 'entries') + ' recorded.') : (r.message || 'Backfill failed.');
 }
+async function xpLoadLog() { // XAMETEL_ADMIN_V2
+  const msg = document.getElementById('xp-msg'); const box = document.getElementById('xp-log');
+  const r = await xpCall('GET', '/api/admin/xametel/personal/log');
+  if (!r) return;
+  if (!r.success) { msg.textContent = r.message || 'Could not load the log.'; return; }
+  const rows = r.rows || [];
+  if (!rows.length) { box.innerHTML = '<div style="opacity:.7">No changes recorded yet.</div>'; return; }
+  box.innerHTML = rows.map(function (x) {
+    const d = x.details || {}; let what = '';
+    if (x.action === 'settings') what = (d.changes || []).map(function (c) { return xpEsc(c.field) + ': ' + xpEsc(c.from == null ? '-' : c.from) + ' → ' + xpEsc(c.to == null ? '-' : c.to); }).join('<br>');
+    else what = xpEsc(x.action) + ' ' + xpEsc(d.phoneNumber || '') + (d.owner ? ' (owner ' + xpEsc(d.owner) + ')' : '');
+    return '<div style="padding:6px 0;border-bottom:1px solid rgba(128,128,128,.25)"><b>' + xpEsc(new Date(x.at).toLocaleString()) + '</b> · ' + xpEsc(x.by) + ' · ' + xpEsc(x.ip) + '<br>' + what + '</div>';
+  }).join('');
+  msg.textContent = 'Change log: last ' + rows.length + (rows.length === 1 ? ' entry.' : ' entries.');
+}
 async function loadPersonal() {
   const msg = document.getElementById('xp-msg');
   const r = await xpCall('GET', '/api/admin/xametel/personal');
@@ -983,7 +1012,7 @@ async function savePersonal() {
     enabled: document.getElementById('xp-enabled').checked,
     public: document.getElementById('xp-public').checked,
     ukEnabled: document.getElementById('xp-uk').checked,
-    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us'), onnetRate: num('xp-onnet-rate'), onnetEst: num('xp-onnet-est'), limitDailyCalls: num('xp-lim-daily'), limitConcurrent: num('xp-lim-conc'), limitSearchHourly: num('xp-lim-search')
+    priceUS: num('xp-price-us'), priceGB: num('xp-price-gb'), graceDays: num('xp-grace'), retries: num('xp-retries'), costUS: num('xp-cost-us'), onnetRate: num('xp-onnet-rate'), onnetEst: num('xp-onnet-est'), limitDailyCalls: num('xp-lim-daily'), limitConcurrent: num('xp-lim-conc'), limitSearchHourly: num('xp-lim-search'), alertIds: document.getElementById('xp-alert-ids').value.trim()
   };
   if (body.enabled && !(body.priceUS > 0)) { msg.textContent = 'Set a US price before enabling personal lines.'; return; }
   if (!confirm('Save personal-line settings? They apply at once.')) return;

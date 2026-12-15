@@ -1993,7 +1993,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalOnnetEst: { type: Number, default: null },
     personalLimitDaily: { type: Number, default: null }, // XAMETEL_LIMITS_V1
     personalLimitConcurrent: { type: Number, default: null },
-    personalLimitSearch: { type: Number, default: null }
+    personalLimitSearch: { type: Number, default: null },
+    adminAlertIds: { type: String, default: null } // XAMETEL_ADMIN_V2
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10111,7 +10112,36 @@ async function xtNotify(xameId, text) {
             data: { type: 'message', senderName: 'XameTel', message: String(text).slice(0, 300) } });
     } catch (e) { console.warn('XAMETEL_LINE_HEALTH_V1 push failed:', e.message); }
 }
-function xtAdminAlertIds() { return String(process.env.XAMETEL_ADMIN_ALERT_IDS || '').split(',').map(x => x.trim()).filter(Boolean); }
+// XAMETEL_ADMIN_V2: staff alert accounts set in the Admin Console (Render XAMETEL_ADMIN_ALERT_IDS is the fallback when the box is empty)
+let _xtAlertIdsDb = null;
+async function xtRefreshAlertIds() {
+    try { const d = await XameTelSetting.findOne({ key: 'sip' }).select('adminAlertIds').lean(); _xtAlertIdsDb = (d && typeof d.adminAlertIds === 'string') ? d.adminAlertIds : null; }
+    catch (e) { console.warn('XAMETEL_ADMIN_V2 alert ids refresh failed:', e.message); }
+}
+setTimeout(() => { xtRefreshAlertIds(); }, 5000).unref();
+setInterval(() => { xtRefreshAlertIds(); }, 60000).unref();
+function xtAdminAlertIds() {
+    const src = (_xtAlertIdsDb && _xtAlertIdsDb.trim()) ? _xtAlertIdsDb : String(process.env.XAMETEL_ADMIN_ALERT_IDS || '');
+    return Array.from(new Set(src.split(',').map(x => x.trim()).filter(Boolean)));
+}
+const xameTelAdminLogSchema = new mongoose.Schema({
+    at: { type: Date, default: Date.now, index: true },
+    action: { type: String, required: true },
+    by: { type: String, default: 'admin' },
+    ip: { type: String, default: '' },
+    ua: { type: String, default: '' },
+    details: { type: mongoose.Schema.Types.Mixed }
+});
+const XameTelAdminLog = mongoose.model('XameTelAdminLog', xameTelAdminLogSchema);
+async function xtAdminLog(req, action, details) {
+    try {
+        let by = ''; try { by = decodeURIComponent(String(req.headers['x-admin-name'] || '')); } catch (e) { by = ''; }
+        by = by.replace(/[^\w .@'-]/g, '').trim().slice(0, 40) || 'admin';
+        const ip = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim().slice(0, 64);
+        await XameTelAdminLog.create({ action, by, ip, ua: String(req.headers['user-agent'] || '').slice(0, 160), details });
+        console.log('XAMETEL_ADMIN_V2 log ' + action + ' by ' + by);
+    } catch (e) { console.warn('XAMETEL_ADMIN_V2 log failed:', e.message); }
+}
 async function xtLineProblem(line, reason) {
     console.log('XAMETEL_PERSONAL_PROBLEM ' + line.phoneNumber + ' owner=' + line.ownerXameId + ': ' + reason);
     await xtNotify(line.ownerXameId, "We're having trouble placing calls from your XameTel number " + line.phoneNumber + ". Please use the General caller ID for now; we're working on it.");
@@ -10153,7 +10183,7 @@ setTimeout(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xa
 
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly };
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly, alertIds: _xtAlertIdsDb || '', alertIdsEnv: String(process.env.XAMETEL_ADMIN_ALERT_IDS || '') };
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10186,13 +10216,29 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         if (!num('costUS', 'personalCostUS', 0, 1000000)) return res.status(400).json({ success: false, message: 'Cost must be from 0 to 1,000,000 NGN.' }); // XAMETEL_NUMBER_REVENUE_V1
         if (!num('onnetRate', 'personalOnnetRate', 1, 50000) || !num('onnetEst', 'personalOnnetEst', 0, 50000)) return res.status(400).json({ success: false, message: 'On-net rate must be 1-50,000 and its cost 0-50,000 NGN.' }); // XAMETEL_ONNET_V1
         if (!num('limitDailyCalls', 'personalLimitDaily', 1, 10000) || !num('limitConcurrent', 'personalLimitConcurrent', 1, 20) || !num('limitSearchHourly', 'personalLimitSearch', 1, 1000)) return res.status(400).json({ success: false, message: 'Limits: daily calls 1-10,000, concurrent 1-20, searches per hour 1-1,000.' }); // XAMETEL_LIMITS_V1
+        if (b.alertIds !== undefined && b.alertIds !== null) { // XAMETEL_ADMIN_V2
+            const ids = String(b.alertIds).split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
+            if (ids.length > 10 || ids.some(x => !/^\d{6,20}$/.test(x))) return res.status(400).json({ success: false, message: 'Staff alert accounts: up to 10 XameIDs, digits only, separated by commas.' });
+            for (const id of ids) { if (!(await User.exists({ xameId: id }))) return res.status(400).json({ success: false, message: 'No XamePage account with XameID ' + id + '.' }); }
+            upd.adminAlertIds = Array.from(new Set(ids)).join(',');
+        }
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
+        const xtBefore = (await XameTelSetting.findOne({ key: 'sip' }).lean()) || {}; // XAMETEL_ADMIN_V2
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
+        { const nv = v => (v == null || v === '') ? null : v;
+          const changes = Object.keys(upd).filter(k => JSON.stringify(nv(xtBefore[k])) !== JSON.stringify(nv(upd[k]))).map(k => ({ field: k, from: nv(xtBefore[k]), to: nv(upd[k]) }));
+          if (changes.length) await xtAdminLog(req, 'settings', { changes }); }
         await refreshXameTelPersonalSwitch();
+        await xtRefreshAlertIds(); // XAMETEL_ADMIN_V2
         const cfg = await getXameTelPersonalCfg();
         console.log('XAMETEL_PERSONAL_ADMIN_V1 settings updated enabled=' + cfg.enabled + ' public=' + cfg.public + ' priceUS=' + cfg.priceUS + ' retries=' + cfg.retries);
         res.json({ success: true, settings: xtPersonalSettingsOut(cfg) });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+app.get('/api/admin/xametel/personal/log', async (req, res) => { // XAMETEL_ADMIN_V2
+    if (!xtSipAdminOk(req, res)) return;
+    try { const rows = await XameTelAdminLog.find({}).sort({ at: -1 }).limit(100).lean(); res.json({ success: true, rows }); }
+    catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 app.post('/api/admin/xametel/personal/line', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10205,6 +10251,7 @@ app.post('/api/admin/xametel/personal/line', async (req, res) => {
         if (action === 'clear-degraded') {
             await XameTelNumber.updateOne({ _id: line._id }, { $set: { degraded: false, failCount: 0, failTargets: [], updatedAt: new Date() } /* XAMETEL_NO_DEGRADE_V1 */ });
             console.log('XAMETEL_PERSONAL_ADMIN_V1 cleared degraded ' + phone);
+            await xtAdminLog(req, 'line-clear-warning', { phoneNumber: phone, owner: line.ownerXameId }); // XAMETEL_ADMIN_V2
             return res.json({ success: true });
         }
         if (action === 'release') {
@@ -10214,6 +10261,7 @@ app.post('/api/admin/xametel/personal/line', async (req, res) => {
             await XameTelNumber.updateOne({ _id: line._id },
                 { $set: { status: 'retired', phoneNumber: line.phoneNumber + '#released-' + Date.now(), updatedAt: new Date() } });
             console.log('XAMETEL_PERSONAL_ADMIN_V1 released ' + phone + ' (admin)');
+            await xtAdminLog(req, 'line-release', { phoneNumber: phone, owner: line.ownerXameId }); // XAMETEL_ADMIN_V2
             return res.json({ success: true });
         }
         return res.status(400).json({ success: false, message: 'Unknown action.' });
