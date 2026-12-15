@@ -1986,7 +1986,8 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalGraceDays: { type: Number, default: null },
     personalRetries: { type: Number, default: null },
     personalEnabled: { type: Boolean, default: null }, // XAMETEL_PERSONAL_ADMIN_V1
-    personalPublic: { type: Boolean, default: null }
+    personalPublic: { type: Boolean, default: null },
+    personalCostUS: { type: Number, default: null } // XAMETEL_NUMBER_REVENUE_V1: provider cost per US number per month (NGN)
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10038,9 +10039,43 @@ app.post('/api/admin/xametel/sip-settings', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
+// XAMETEL_NUMBER_REVENUE_V1: number sales and renewals follow the call path - full price, provider cost and margin in
+// PlatformRevenue; the margin goes to the platform wallet in the same transaction when XAMETEL_PLATFORM_CREDIT=true.
+// Counted for every account (test accounts included): the number and its provider cost are real. Idempotent per ref.
+async function recordXameTelNumberRevenue(xameId, ref, phone, price, kind) {
+    if (!ref || !(price > 0)) return false;
+    const cfg = await getXameTelPersonalCfg();
+    const estCost = Math.max(0, Math.min(price, Number(cfg.costUS) || 0));
+    const type = kind === 'renewal' ? 'xametel_number_renewal' : 'xametel_number';
+    const margin = price - estCost;
+    let done = false;
+    const session = await mongoose.startSession();
+    try {
+        await session.withTransaction(async () => {
+            done = false;
+            const exists = await PlatformRevenue.findOne({ txRef: ref, type }).session(session);
+            if (exists) return;
+            await PlatformRevenue.create([{ userId: String(xameId), txRef: ref, type, amount: price, flwFee: estCost, userFee: price, ourMargin: margin, currency: 'NGN' }], { session });
+            if (margin > 0 && process.env.XAMETEL_PLATFORM_CREDIT === 'true') {
+                const nowTs = new Date();
+                const w = await Wallet.findOneAndUpdate(
+                    { xameId: PLATFORM_WALLET_ID },
+                    { $setOnInsert: { xameId: PLATFORM_WALLET_ID }, $inc: { balance: margin },
+                      $push: { transactions: { $each: [{ id: 'xametel-number:' + ref, label: kind === 'renewal' ? 'XameTel number renewal margin' : 'XameTel number sale margin', icon: '📞', amount: margin, type: 'credit', status: 'Completed', ref, source: 'xametel_margin', ts: nowTs }], $position: 0, $slice: 100 } },
+                      $set: { updatedAt: nowTs } },
+                    { new: true, session, upsert: true, setDefaultsOnInsert: true });
+                if (!w) throw new Error('XameTel number margin credit failed');
+            }
+            done = true;
+        });
+    } finally { await session.endSession(); }
+    if (done) console.log('XAMETEL_NUMBER_REVENUE_V1 ' + type + ' ' + phone + ' price=' + price + ' cost=' + estCost + ' margin=' + margin + ' credited=' + (margin > 0 && process.env.XAMETEL_PLATFORM_CREDIT === 'true'));
+    return done;
+}
+
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries };
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS };
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10070,6 +10105,7 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         }
         if (!num('graceDays', 'personalGraceDays', 1, 30)) return res.status(400).json({ success: false, message: 'Grace days must be from 1 to 30.' });
         if (!num('retries', 'personalRetries', 0, 2)) return res.status(400).json({ success: false, message: 'Retries must be 0, 1 or 2.' });
+        if (!num('costUS', 'personalCostUS', 0, 1000000)) return res.status(400).json({ success: false, message: 'Cost must be from 0 to 1,000,000 NGN.' }); // XAMETEL_NUMBER_REVENUE_V1
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         await refreshXameTelPersonalSwitch();
@@ -10101,6 +10137,30 @@ app.post('/api/admin/xametel/personal/line', async (req, res) => {
             return res.json({ success: true });
         }
         return res.status(400).json({ success: false, message: 'Unknown action.' });
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
+
+// XAMETEL_NUMBER_REVENUE_V1: one-off / repeatable backfill of number sales and renewals already charged (skips recorded and refunded ones)
+app.post('/api/admin/xametel/personal/backfill-revenue', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const lines = await XameTelNumber.find({ ownerXameId: { $ne: null }, status: { $in: ['owned', 'pending', 'retired'] } }).select('ownerXameId phoneNumber').lean();
+        let recorded = 0;
+        for (const l of lines) {
+            const phone = String(l.phoneNumber || '').split('#')[0];
+            const c = await CallCredits.findOne({ xameId: l.ownerXameId }).select('transactions').lean();
+            const txs = (c && c.transactions) || [];
+            for (const t of txs) {
+                const r = String(t.ref || '');
+                if (!phone || !String(t.label || '').includes(phone) || r.endsWith(':refund')) continue;
+                const kind = r.startsWith('xtnum-buy:') ? 'sale' : (r.startsWith('xtnum-renew:') ? 'renewal' : null);
+                if (!kind) continue;
+                if (txs.some(x => String(x.ref || '') === r + ':refund')) continue;
+                if (await recordXameTelNumberRevenue(l.ownerXameId, r, phone, Math.abs(Number(t.amount) || 0), kind)) recorded++;
+            }
+        }
+        console.log('XAMETEL_NUMBER_REVENUE_V1 backfill recorded=' + recorded);
+        res.json({ success: true, recorded });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
@@ -10159,7 +10219,7 @@ app.get('/api/call-credits/rates', async (req, res) => {
 const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 async function getXameTelPersonalCfg() {
     const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
-        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1 };
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725) };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d) {
@@ -10167,6 +10227,7 @@ async function getXameTelPersonalCfg() {
             if (d.personalPriceGB > 0) out.priceGB = d.personalPriceGB;
             if (typeof d.personalUkEnabled === 'boolean') out.ukEnabled = d.personalUkEnabled;
             if (typeof d.personalPublic === 'boolean') out.public = d.personalPublic; // XAMETEL_PERSONAL_ADMIN_V1
+            if (typeof d.personalCostUS === 'number' && d.personalCostUS >= 0) out.costUS = d.personalCostUS; // XAMETEL_NUMBER_REVENUE_V1
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
             if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
@@ -10244,6 +10305,7 @@ app.post('/api/xametel/numbers/buy', async (req, res) => {
             capabilities: { voice: true, sms: false }, ownerXameId: xameId, ownedSince: now,
             renewsAt: new Date(now.getTime() + XT_NUM_PERIOD_MS), ownerPriceNgn: price });
         console.log('XAMETEL_NUMBERS_V1 bought ' + bought.phoneNumber + ' for ' + xameId);
+        try { await recordXameTelNumberRevenue(xameId, ref, bought.phoneNumber, price, 'sale'); } catch (e) { console.error('XAMETEL_NUMBER_REVENUE_V1 sale record failed ' + ref + ':', e.message); }
         return res.json({ success: true, number: { phoneNumber: line.phoneNumber, countryCode: line.countryCode, renewsAt: line.renewsAt } });
     } catch (err) {
         console.error('XAMETEL_NUMBERS_V1 buy failed for ' + xameId + ':', err.message);
@@ -10281,6 +10343,7 @@ async function xameTelRenewOnce() {
                     await XameTelNumber.updateOne({ _id: x._id, renewsAt: x.renewsAt },
                         { $set: { renewsAt: new Date(new Date(x.renewsAt).getTime() + XT_NUM_PERIOD_MS), graceUntil: null, ownerPriceNgn: price, updatedAt: new Date() } });
                     console.log('XAMETEL_NUMBERS_V1 renewed ' + x.phoneNumber);
+                    try { await recordXameTelNumberRevenue(x.ownerXameId, ref, x.phoneNumber, price, 'renewal'); } catch (e) { console.error('XAMETEL_NUMBER_REVENUE_V1 renewal record failed ' + ref + ':', e.message); }
                     continue;
                 }
                 if (!x.graceUntil) {
