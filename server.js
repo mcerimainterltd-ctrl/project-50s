@@ -1990,7 +1990,10 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalPublic: { type: Boolean, default: null },
     personalCostUS: { type: Number, default: null }, // XAMETEL_NUMBER_REVENUE_V1: provider cost per US number per month (NGN)
     personalOnnetRate: { type: Number, default: null }, // XAMETEL_ONNET_V1
-    personalOnnetEst: { type: Number, default: null }
+    personalOnnetEst: { type: Number, default: null },
+    personalLimitDaily: { type: Number, default: null }, // XAMETEL_LIMITS_V1
+    personalLimitConcurrent: { type: Number, default: null },
+    personalLimitSearch: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10150,7 +10153,7 @@ setTimeout(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xa
 
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst };
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly };
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10182,6 +10185,7 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         if (!num('retries', 'personalRetries', 0, 2)) return res.status(400).json({ success: false, message: 'Retries must be 0, 1 or 2.' });
         if (!num('costUS', 'personalCostUS', 0, 1000000)) return res.status(400).json({ success: false, message: 'Cost must be from 0 to 1,000,000 NGN.' }); // XAMETEL_NUMBER_REVENUE_V1
         if (!num('onnetRate', 'personalOnnetRate', 1, 50000) || !num('onnetEst', 'personalOnnetEst', 0, 50000)) return res.status(400).json({ success: false, message: 'On-net rate must be 1-50,000 and its cost 0-50,000 NGN.' }); // XAMETEL_ONNET_V1
+        if (!num('limitDailyCalls', 'personalLimitDaily', 1, 10000) || !num('limitConcurrent', 'personalLimitConcurrent', 1, 20) || !num('limitSearchHourly', 'personalLimitSearch', 1, 1000)) return res.status(400).json({ success: false, message: 'Limits: daily calls 1-10,000, concurrent 1-20, searches per hour 1-1,000.' }); // XAMETEL_LIMITS_V1
         if (!Object.keys(upd).length) return res.status(400).json({ success: false, message: 'Nothing to update.' });
         await XameTelSetting.updateOne({ key: 'sip' }, { $set: upd }, { upsert: true });
         await refreshXameTelPersonalSwitch();
@@ -10310,7 +10314,7 @@ app.get('/api/call-credits/rates', async (req, res) => {
 const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 async function getXameTelPersonalCfg() {
     const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
-        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725), onnetRate: Number(process.env.XAMETEL_ONNET_RATE || 100), onnetEst: Number(process.env.XAMETEL_ONNET_EST || 15) };
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725), onnetRate: Number(process.env.XAMETEL_ONNET_RATE || 100), onnetEst: Number(process.env.XAMETEL_ONNET_EST || 15), limitDailyCalls: 100, limitConcurrent: 2, limitSearchHourly: 30 };
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d) {
@@ -10321,6 +10325,9 @@ async function getXameTelPersonalCfg() {
             if (typeof d.personalCostUS === 'number' && d.personalCostUS >= 0) out.costUS = d.personalCostUS; // XAMETEL_NUMBER_REVENUE_V1
             if (typeof d.personalOnnetRate === 'number' && d.personalOnnetRate > 0) out.onnetRate = d.personalOnnetRate; // XAMETEL_ONNET_V1
             if (typeof d.personalOnnetEst === 'number' && d.personalOnnetEst >= 0) out.onnetEst = d.personalOnnetEst;
+            if (typeof d.personalLimitDaily === 'number' && d.personalLimitDaily >= 1) out.limitDailyCalls = d.personalLimitDaily; // XAMETEL_LIMITS_V1
+            if (typeof d.personalLimitConcurrent === 'number' && d.personalLimitConcurrent >= 1) out.limitConcurrent = d.personalLimitConcurrent;
+            if (typeof d.personalLimitSearch === 'number' && d.personalLimitSearch >= 1) out.limitSearchHourly = d.personalLimitSearch;
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
             if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
@@ -10337,9 +10344,14 @@ async function xtNumGate(req, res) {
     }
     return { user: u, cfg };
 }
+const xtSearchHits = new Map(); // XAMETEL_LIMITS_V1: per-account search timestamps (per server copy)
 app.get('/api/xametel/numbers/search', async (req, res) => {
     try {
         const g = await xtNumGate(req, res); if (!g) return;
+        // XAMETEL_LIMITS_V1: number searches per account per hour
+        { const k = String(g.user.xameId); const now = Date.now(); const arr = (xtSearchHits.get(k) || []).filter(t => now - t < 3600000);
+          if (arr.length >= g.cfg.limitSearchHourly) return res.status(429).json({ success: false, message: 'Too many searches. Please try again in a little while.' });
+          arr.push(now); xtSearchHits.set(k, arr); }
         const country = String(req.query.country || 'US').toUpperCase();
         if (country !== 'US') return res.status(400).json({ success: false, message: 'Only US numbers are available right now.' });
         if (!(g.cfg.priceUS > 0)) return res.status(503).json({ success: false, message: 'Personal numbers are not priced yet.' });
@@ -10796,6 +10808,22 @@ app.post('/api/pstn/voice', async (req, res) => {
             return twiml('<Say>This number cannot be called.</Say><Hangup/>');
         }
 
+        // XAMETEL_LIMITS_V1: per-account safety limits, checked before any charge
+        {
+            const lim = await getXameTelPersonalCfg();
+            const live = await CallHistory.countDocuments({ callerId: identity, type: 'pstn', status: { $in: ['pending', 'accepted'] },
+                createdAt: { $gte: new Date(Date.now() - 4 * 3600000) } });
+            if (live >= lim.limitConcurrent) {
+                console.log('XAMETEL_LIMITS_V1 concurrent ' + identity + ' live=' + live);
+                return twiml('<Say>You already have a call in progress. Please end it before starting another.</Say><Hangup/>');
+            }
+            const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0);
+            const today = await CallHistory.countDocuments({ callerId: identity, type: 'pstn', createdAt: { $gte: dayStart } });
+            if (today >= lim.limitDailyCalls) {
+                console.log('XAMETEL_LIMITS_V1 daily ' + identity + ' calls=' + today);
+                return twiml('<Say>You have reached the daily call limit. Please try again tomorrow or contact support.</Say><Hangup/>');
+            }
+        }
         rate = (await getXameTelRates())[countryCode].rate; // XAMETEL_US_RATES_V1
         // XAMETEL_ONNET_V1: a number owned by another XameTel user is called app to app (no phone network), at the on-net rate
         const xtOnLine = xameTelPersonalEnabled() ? await XameTelNumber.findOne({ phoneNumber: to, status: 'owned' }).lean() : null;
