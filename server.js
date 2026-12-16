@@ -10442,6 +10442,14 @@ app.get('/api/xametel/config', async (req, res) => {
         res.json({
             success: true,
             version: 1,
+            route: { // XAMETEL_ROUTE_LABELS_V1: shown by build 2044+; older builds ignore it
+                title: 'Call route',
+                showType: false,
+                choices: [
+                    { value: 'phone', label: 'Standard', hint: 'Your number shows', note: '' },
+                    { value: 'sip', label: 'Economy', hint: 'Cheapest · Nigeria', note: 'Economy: the person you call may see a different number.' }
+                ]
+            },
             callerId: {
                 choices: [
                     { value: 'general', label: 'General', available: true, hint: '' },
@@ -11021,8 +11029,8 @@ app.post('/api/pstn/voice', async (req, res) => {
         if (String(req.body.Route || '').toLowerCase() === 'sip' && countryCode === 'NG') {
             const sipCfg = await getXameTelSip();
             const ukCreds = process.env.XAMETEL_SIP_HOST && process.env.XAMETEL_SIP_USER && process.env.XAMETEL_SIP_PASS;
-            if (!sipCfg.enabled || !ukCreds || !(sipCfg.rate > 0)) return twiml('<Say>UK calling is not available right now. Please choose US.</Say><Hangup/>');
-            if (xameTelSipBlocked(to, sipCfg.block)) return twiml('<Say>UK calling is not available for this number. Please choose US.</Say><Hangup/>');
+            if (!sipCfg.enabled || !ukCreds || !(sipCfg.rate > 0)) return twiml('<Say>Economy calling is not available right now. Please choose Standard.</Say><!-- XAMETEL_ROUTE_LABELS_V1 --><Hangup/>');
+            if (xameTelSipBlocked(to, sipCfg.block)) return twiml('<Say>Economy calling is not available for this number. Please choose Standard.</Say><!-- XAMETEL_ROUTE_LABELS_V1 --><Hangup/>');
             rate = sipCfg.rate; sipEst = sipCfg.est; useSip = true;
         }
         const credits = await CallCredits.findOne({ xameId: identity });
