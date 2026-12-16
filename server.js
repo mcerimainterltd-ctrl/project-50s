@@ -5273,7 +5273,28 @@ const socketToUserMap      = new Map();   // socketId → userId
 const sessionTokenToSocketMap = new Map(); // sessionToken → socketId
 const nativePresenceSessions = new Map(); // sessionToken -> { xameId, lastSeen }
 const nativePresenceRevokedTokens = new Map(); // sessionToken -> revokedAt
-const pendingNativeCallOffers = new Map(); // recipientId -> { offer, callerId, callType, callId, caller, timestamp }
+class SharedOfferMap extends Map { // MULTI_INSTANCE_CALLS_V1
+    set(k, v) {
+        super.set(k, v);
+        if (sharedRedis && k) {
+            const key = 'callpending:offer:' + k;
+            sharedRedis.multi().set(key, JSON.stringify(v)).expire(key, 60).exec()
+                .catch((e) => { v._sharedFailed = true; console.warn('MULTI_INSTANCE_CALLS_V1 offer store failed, kept locally:', e.message); });
+        }
+        return this;
+    }
+    async takeShared(userId, socket) {
+        const loc = super.get(userId); super.delete(userId);
+        let p = null, takeErr = false;
+        try { const key = 'callpending:offer:' + userId; const r = await sharedRedis.multi().get(key).del(key).exec(); if (r && typeof r[0] === 'string') p = JSON.parse(r[0]); }
+        catch (e) { takeErr = true; console.warn('MULTI_INSTANCE_CALLS_V1 offer take failed:', e.message); }
+        if (!p && loc && (loc._sharedFailed || takeErr)) p = loc;
+        if (p && Date.now() - p.timestamp <= 45000) {
+            socket.emit('call-user', { offer: p.offer, callerId: p.callerId, callType: p.callType, callId: p.callId, caller: p.caller });
+        }
+    }
+}
+const pendingNativeCallOffers = new SharedOfferMap(); // recipientId -> { offer, callerId, callType, callId, caller, timestamp }
 let lastCallPushOutcome = null; // { recipientId, success, error, timestamp } — debug only
 
 // A native presence lease is refreshed every 3 minutes (see
@@ -5316,10 +5337,26 @@ const conferenceRoomMeta   = new Map();
 // socket wasn't connected yet (e.g. still cold-starting for a wake-up call).
 // Flushed the moment that user registers a socket again. Capped per-user so
 // a user who never comes online can't leak memory indefinitely.
+// MULTI_INSTANCE_CALLS_V1: with Redis on, waiting call offers and ICE candidates live in Redis, so the copy the woken phone connects to delivers them (once)
+function xpIceLocal(recipientId, payload) { if (!pendingIceCandidates.has(recipientId)) pendingIceCandidates.set(recipientId, []); const l = pendingIceCandidates.get(recipientId); l.push(payload); if (l.length > MAX_PENDING_ICE_PER_USER) l.shift(); }
+function xpIcePush(recipientId, payload) {
+    const k = 'callpending:ice:' + recipientId;
+    sharedRedis.multi().rPush(k, JSON.stringify(payload)).lTrim(k, -20, -1).expire(k, 60).exec()
+        .catch((e) => { console.warn('MULTI_INSTANCE_CALLS_V1 ice push failed, kept locally:', e.message); xpIceLocal(recipientId, payload); });
+}
+async function xpIceFlush(userId, socketId) {
+    const local = pendingIceCandidates.get(userId) || []; pendingIceCandidates.delete(userId);
+    let shared = [];
+    try { const k = 'callpending:ice:' + userId; const r = await sharedRedis.multi().lRange(k, 0, -1).del(k).exec(); shared = (r && Array.isArray(r[0])) ? r[0] : []; }
+    catch (e) { console.warn('MULTI_INSTANCE_CALLS_V1 ice flush failed:', e.message); }
+    for (const raw of shared) { try { io.to(socketId).emit('ice-candidate', JSON.parse(raw)); } catch (e) {} }
+    for (const payload of local) io.to(socketId).emit('ice-candidate', payload);
+}
 const pendingIceCandidates = new Map(); // userId -> [{candidate, senderId}]
 const MAX_PENDING_ICE_PER_USER = 20;
 
 function bufferIceCandidate(recipientId, payload) {
+    if (sharedRedis) { xpIcePush(recipientId, payload); return; } // MULTI_INSTANCE_CALLS_V1
     if (!pendingIceCandidates.has(recipientId)) {
         pendingIceCandidates.set(recipientId, []);
     }
@@ -5329,6 +5366,7 @@ function bufferIceCandidate(recipientId, payload) {
 }
 
 function flushPendingIceCandidates(userId, socketId) {
+    if (sharedRedis) { xpIceFlush(userId, socketId); return; } // MULTI_INSTANCE_CALLS_V1
     const list = pendingIceCandidates.get(userId);
     if (!list || list.length === 0) return;
     pendingIceCandidates.delete(userId);
@@ -7353,7 +7391,7 @@ io.on('connection', (socket) => {
             }
         });
 
-        if (pendingNativeCallOffers.has(userId)) {
+        if (sharedRedis) { pendingNativeCallOffers.takeShared(userId, socket); /* MULTI_INSTANCE_CALLS_V1 */ } else if (pendingNativeCallOffers.has(userId)) {
             const pending = pendingNativeCallOffers.get(userId);
             pendingNativeCallOffers.delete(userId);
             if (Date.now() - pending.timestamp <= 45000) {
