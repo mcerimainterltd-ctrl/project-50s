@@ -116,6 +116,7 @@ function getGooglePlayPackageName() {
 const app    = express();
 const server = http.createServer(app);
 
+const SOCKET_LOG_QUIET = new Set(['ice-candidate', 'typing', 'stop-typing', 'stop_typing', 'group:typing', 'ping', 'pong', 'heartbeat']); // SOCKET_LOG_PRIVACY_V1: frequent events not logged
 const io = new Server(server, {
     cors: {
         origin: '*',
@@ -6837,7 +6838,7 @@ io.use(async (socket, next) => {
 
 io.on('connection', (socket) => {
   socket.use(([event, ...args], next) => {
-    console.log(`📨 ${event}`, ...args);
+    if (!SOCKET_LOG_QUIET.has(event)) console.log('📨 ' + event + ' from ' + (socket.userId || socket.authenticatedUserId || '?')); // SOCKET_LOG_PRIVACY_V1: event name only, never contents
     next();
   });
     const isWebGuest =
