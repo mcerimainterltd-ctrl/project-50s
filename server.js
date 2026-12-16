@@ -116,7 +116,7 @@ function getGooglePlayPackageName() {
 const app    = express();
 const server = http.createServer(app);
 
-const SOCKET_LOG_QUIET = new Set(['ice-candidate', 'typing', 'stop-typing', 'stop_typing', 'group:typing', 'ping', 'pong', 'heartbeat']); // SOCKET_LOG_PRIVACY_V1: frequent events not logged
+const SOCKET_LOG_QUIET = new Set(['ice-candidate', 'typing', 'stop-typing', 'stop_typing', 'group:typing', 'ping', 'pong', 'heartbeat', 'get_contacts', 'request_online_users']); // LOG_PRIVACY_V2: once-a-minute app polls quiet // SOCKET_LOG_PRIVACY_V1: frequent events not logged
 const io = new Server(server, {
     cors: {
         origin: '*',
@@ -12227,7 +12227,7 @@ app.post('/api/wallet/squad/virtual-account', async (req, res) => {
             beneficiary_account: process.env.SQUAD_BENEFICIARY_ACCOUNT || '',
         };
 
-        console.log('Squad VA creation payload:', JSON.stringify({ ...payload, bvn: '***' }));
+        console.log('Squad VA creation request fields:', Object.keys(payload || {}).join(',')); // LOG_PRIVACY_V2: no personal or account data in logs
 
         const r = await fetch(`${baseUrl}/virtual-account`, {
             method:  'POST',
@@ -12246,7 +12246,7 @@ app.post('/api/wallet/squad/virtual-account', async (req, res) => {
         }
 
         const data = await r.json();
-        console.log('Squad VA response:', JSON.stringify(data));
+        console.log('Squad VA response: status=' + (data && data.status) + ' success=' + (data && data.success) + ' message=' + String((data && data.message) || '').slice(0, 120)); // LOG_PRIVACY_V2: no personal or account data in logs
 
         if (data.status === 200 || data.success === true) {
             const acctNum  = data.data?.virtual_account_number || data.data?.account_number || '';
@@ -17209,7 +17209,7 @@ app.post('/api/wallet/resolve', async (req, res) => {
                 body: JSON.stringify({ account_number, account_bank })
             });
             const data = await r.json();
-            console.log('FLW resolve:', JSON.stringify(data));
+            console.log('FLW resolve: status=' + (data && data.status) + ' message=' + String((data && data.message) || '').slice(0, 120)); // LOG_PRIVACY_V2: no personal or account data in logs
             if (data.status === 'success') return res.json({ success: true, account_name: data.data.account_name });
             if (!PSK_SECRET) return res.json({ success: false, message: data.message || 'Could not resolve account' });
         }
