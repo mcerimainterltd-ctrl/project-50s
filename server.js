@@ -2059,6 +2059,7 @@ async function getXameTelSip() {
     return out;
 }
 // XAMETEL_RATES_V1: NGN per minute = Twilio high-end USD x 1397 NGN/USD x 1.4 margin
+const XT_SIP_FREE_SECS = parseInt(process.env.XAMETEL_SIP_FREE_SECONDS || '15', 10) || 15; // XAMETEL_SIP_SHORT_FREE_V1: Economy calls shorter than this are not charged
 const PSTN_RATES = {
     'NG': { rate: 460,  label: 'Nigeria' },
     'US': { rate: 300,  label: 'United States' },
@@ -11304,8 +11305,10 @@ app.post('/api/pstn/status', async (req, res) => {
                 'no-answer',
                 'canceled',
                 'cancelled'
-            ].includes(callStatus) || history.pstnNoCharge === true; // XAMETEL_PERSONAL_RETRY_V1: confirmed personal-line failures are free
+            ].includes(callStatus) || history.pstnNoCharge === true // XAMETEL_PERSONAL_RETRY_V1: confirmed personal-line failures are free
+                || (history.pstnRoute === 'sip' && duration > 0 && duration < XT_SIP_FREE_SECS); // XAMETEL_SIP_SHORT_FREE_V1: very short Economy calls (false answer, voicemail) are free
 
+            if (history.pstnRoute === 'sip' && duration > 0 && duration < XT_SIP_FREE_SECS) console.log('XAMETEL_SIP_SHORT_FREE_V1 free short Economy call ' + callSid + ' ' + duration + 's');
             const finalCost = failed || duration <= 0
                 ? 0
                 : Math.ceil(duration / 60) *
