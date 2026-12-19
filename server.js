@@ -6782,6 +6782,18 @@ app.get('/api/settings/:userId', async (req, res) => {
 
 // PATCH a single setting
 app.post('/api/settings', async (req, res) => {
+    // PROMO_OPTOUT_V1: promotional SMS choice is saved only for the logged-in user (session token), never the userId in the body
+    if (req.body && typeof req.body.key === 'string' && req.body.key.startsWith('promo')) {
+        if (req.body.key !== 'promoSms') return res.status(400).json({ success: false, message: 'Unknown setting.' });
+        try {
+            const u = await getAuthenticatedUserFromSession(req).catch(() => null);
+            if (!u) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+            const v = req.body.value === true || req.body.value === 'true';
+            await User.updateOne({ xameId: u.xameId }, { $set: { 'settings.promoSms': v, 'settings.promoSmsUpdatedAt': new Date() } });
+            console.log('PROMO_OPTOUT_V1 ' + u.xameId + ' promoSms=' + v);
+            return res.json({ success: true });
+        } catch (e) { return res.status(500).json({ success: false, message: 'Server error.' }); }
+    }
     const { userId, key, value } = req.body;
     if (!userId || !key) return res.status(400).json({ success: false, message: 'userId and key required.' });
     try {
