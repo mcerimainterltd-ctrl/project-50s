@@ -11094,8 +11094,13 @@ app.post('/api/pstn/voice', async (req, res) => {
             const callerLine = await XameTelNumber.findOne({ ownerXameId: String(identity), status: 'owned' }).select('phoneNumber').lean();
             const cidAttr = callerLine && /^\+\d{8,15}$/.test(callerLine.phoneNumber) ? ' callerId="' + callerLine.phoneNumber + '"' : '';
             console.log('XAMETEL_ONNET_V1 call=' + callSid + ' to=' + to + ' owner=' + xtOnLine.ownerXameId + ' rate=' + rate);
+            // XAMETEL_CALLER_NAME_V1: send the caller's XamePage name and XameID with app-to-app calls
+            const xcU = await User.findOne({ xameId: String(identity) }).select('preferredName firstName lastName').lean().catch(() => null);
+            const xcName = xcU ? String(xcU.preferredName || ((xcU.firstName || '') + ' ' + (xcU.lastName || '')).trim() || '') : '';
+            const xq = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const xcParams = '<Parameter name="callerXameId" value="' + xq(identity) + '"/>' + (xcName ? '<Parameter name="callerName" value="' + xq(xcName.slice(0, 60)) + '"/>' : '');
             const oBase = process.env.SERVER_URL || 'https://app.xamepage.com';
-            return twiml('<Dial timeout="30" timeLimit="' + oTimeLimit + '" answerOnBridge="true" action="' + oBase + '/api/pstn/inbound-done" method="POST"' + cidAttr + '><Client>' + xtOnLine.ownerXameId + '</Client></Dial>');
+            return twiml('<Dial timeout="30" timeLimit="' + oTimeLimit + '" answerOnBridge="true" action="' + oBase + '/api/pstn/inbound-done" method="POST"' + cidAttr + '><Client><Identity>' + xtOnLine.ownerXameId + '</Identity>' + xcParams + '</Client></Dial>');
         }
         // XAMETEL_SIP_RATE_V1: SIP calls to Nigeria use the admin-set SIP rate
         let useSip = false; // XAMETEL_UK_PROVIDER_V1: Route=sip means the UK provider, honoured as UK or refused, never silently billed as US
