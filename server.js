@@ -10382,10 +10382,11 @@ app.get('/api/admin/xametel/promo-sms-export', async (req, res) => {
             if (!/^\+\d{8,15}$/.test(p) || seen.has(p)) continue;
             seen.add(p); rows.push(p);
         }
-        await xtAdminLog(req, 'promo-export', { count: rows.length });
+        const st = { total: await User.countDocuments({}), verified: await User.countDocuments({ phone: { $exists: true, $nin: [null, ''] } }), unverifiedOnly: await User.countDocuments({ $or: [{ phone: { $exists: false } }, { phone: { $in: [null, ''] } }], unverifiedPhone: { $exists: true, $nin: [null, ''] } }), suspended: await User.countDocuments({ suspended: true }), optedOut: await User.countDocuments({ 'settings.promoSms': false }), exported: rows.length }; // PROMO_EXPORT_V2: breakdown
+        res.setHeader('X-Stats', JSON.stringify(st)); res.setHeader('Access-Control-Expose-Headers', 'X-Count, X-Stats');
+        await xtAdminLog(req, 'promo-export', { count: rows.length, stats: st });
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('X-Count', String(rows.length));
-        res.setHeader('Access-Control-Expose-Headers', 'X-Count');
         res.send('phone\n' + rows.join('\n') + (rows.length ? '\n' : ''));
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });

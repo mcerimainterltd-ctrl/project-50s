@@ -1012,7 +1012,8 @@ async function xpPromoExport() { // PROMO_EXPORT_V1
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
     a.download = 'xamepage-promo-sms-' + new Date().toISOString().slice(0, 10) + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
-    msg.textContent = 'Promo SMS list exported: ' + count + ' number(s).';
+    let extra = ''; try { const st = JSON.parse(res.headers.get('X-Stats') || '{}'); extra = ' Users: ' + st.total + ', verified phone: ' + st.verified + ', unverified only: ' + st.unverifiedOnly + ', suspended: ' + st.suspended + ', opted out: ' + st.optedOut + '.'; } catch (e) {} // PROMO_EXPORT_V2
+    msg.textContent = 'Promo SMS list exported: ' + count + ' number(s).' + extra;
   } catch (e) { msg.textContent = 'Export failed: ' + e.message; }
 }
 async function loadPersonal() {
