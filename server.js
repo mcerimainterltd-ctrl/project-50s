@@ -6109,6 +6109,8 @@ app.post('/api/account/claim-verified-phone', async (req, res) => {
 });
 app.post('/api/extra-security/setup', async (req, res) => {
     const { userId, email, phone, enabled } = req.body;
+    const _esAuth = await getAuthenticatedUserFromSession(req).catch(() => null); // ES_OWNER_V1: only the logged-in owner can read or change Extra Security
+    if (!_esAuth || String(_esAuth.xameId) !== String(userId)) return res.status(401).json({ success: false, message: 'Please sign in again.' });
     try {
         const user = await User.findOne({ xameId: userId });
         if (!user) return res.status(404).json({ success: false });
@@ -6121,6 +6123,8 @@ app.post('/api/extra-security/setup', async (req, res) => {
 // Get extra security status
 app.get('/api/extra-security/:userId', async (req, res) => {
     const { userId } = req.params;
+    const _esAuth = await getAuthenticatedUserFromSession(req).catch(() => null); // ES_OWNER_V1: only the logged-in owner can read or change Extra Security
+    if (!_esAuth || String(_esAuth.xameId) !== String(userId)) return res.status(401).json({ success: false, message: 'Please sign in again.' });
     try {
         const user = await User.findOne({ xameId: userId });
         if (!user) return res.status(404).json({ success: false });
