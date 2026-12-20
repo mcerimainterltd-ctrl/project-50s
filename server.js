@@ -11258,7 +11258,7 @@ app.post('/api/pstn/voice-fallback', (req, res) => {
         const to = String(req.query.to || '');
         const cid = String(req.query.cid || '');
         const tl = parseInt(req.query.tl || '0', 10);
-        console.log('XAMETEL_SIP_FALLBACK_V1 status=' + dialStatus + ' call=' + String(req.body.CallSid || ''));
+        console.log('XAMETEL_SIP_FALLBACK_V1 status=' + dialStatus + ' sip=' + String(req.body.DialSipResponseCode || '-') + ' call=' + String(req.body.CallSid || '')); // XAMETEL_SIP_CODE_V1: PacketExchange's own response code
         if (dialStatus !== 'failed' || !/^\+\d{8,15}$/.test(to) || !/^\+\d{8,15}$/.test(cid) || !(tl > 0 && tl <= 14400)) {
             return twiml('<Hangup/>');
         }
