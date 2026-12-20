@@ -529,6 +529,7 @@
       </div>
       <button class="btn btn-full" style="margin-top:8px" onclick="xpBackfill()">Backfill number revenue</button><!-- XAMETEL_NUMBER_REVENUE_V1 -->
       <button class="btn btn-full" style="margin-top:8px" onclick="xpLoadLog()">Show change log</button>
+      <button class="btn btn-full" style="margin-top:8px" onclick="xpPromoExport()">Export promo SMS list</button><!-- PROMO_EXPORT_V1 -->
       <div id="xp-log" style="font-size:12px;margin-top:8px;max-height:300px;overflow:auto"></div>
       <div id="xp-msg" style="margin-top:10px;font-size:13px"></div>
       <div class="sl" style="margin-top:12px">OWNED LINES</div>
@@ -997,6 +998,22 @@ async function xpLoadLog() { // XAMETEL_ADMIN_V2
     return '<div style="padding:6px 0;border-bottom:1px solid rgba(128,128,128,.25)"><b>' + xpEsc(new Date(x.at).toLocaleString()) + '</b> · ' + xpEsc(x.by) + ' · ' + xpEsc(x.ip) + '<br>' + what + '</div>';
   }).join('');
   msg.textContent = 'Change log: last ' + rows.length + (rows.length === 1 ? ' entry.' : ' entries.');
+}
+async function xpPromoExport() { // PROMO_EXPORT_V1
+  const msg = document.getElementById('xp-msg');
+  const secret = document.getElementById('xt-secret').value.trim();
+  if (!secret) { msg.textContent = 'Enter the admin secret in the box above first.'; return; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xametel/promo-sms-export', { headers: { 'x-admin-secret': secret, 'x-admin-name': xpAdminName() } });
+    if (!res.ok) { msg.textContent = 'Export failed (' + res.status + ').'; return; }
+    const text = await res.text();
+    const count = res.headers.get('X-Count') || String(Math.max(0, text.trim().split('\n').length - 1));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    a.download = 'xamepage-promo-sms-' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    msg.textContent = 'Promo SMS list exported: ' + count + ' number(s).';
+  } catch (e) { msg.textContent = 'Export failed: ' + e.message; }
 }
 async function loadPersonal() {
   const msg = document.getElementById('xp-msg');

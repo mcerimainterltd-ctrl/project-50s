@@ -10369,6 +10369,26 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         res.json({ success: true, settings: xtPersonalSettingsOut(cfg) });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
+// PROMO_EXPORT_V1: admin-only CSV of verified numbers that have not switched promotional SMS off
+app.get('/api/admin/xametel/promo-sms-export', async (req, res) => {
+    if (!xtSipAdminOk(req, res)) return;
+    try {
+        const seen = new Set(); const rows = [];
+        const cur = User.find({ phone: { $exists: true, $nin: [null, ''] }, suspended: { $ne: true }, 'settings.promoSms': { $ne: false } }).select('phone').lean().cursor();
+        for await (const u of cur) {
+            let p = String(u.phone || '').replace(/[^\d+]/g, '');
+            if (/^0\d{10}$/.test(p)) p = '+234' + p.slice(1);
+            if (/^\d{8,15}$/.test(p)) p = '+' + p;
+            if (!/^\+\d{8,15}$/.test(p) || seen.has(p)) continue;
+            seen.add(p); rows.push(p);
+        }
+        await xtAdminLog(req, 'promo-export', { count: rows.length });
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('X-Count', String(rows.length));
+        res.setHeader('Access-Control-Expose-Headers', 'X-Count');
+        res.send('phone\n' + rows.join('\n') + (rows.length ? '\n' : ''));
+    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
+});
 app.get('/api/admin/xametel/personal/log', async (req, res) => { // XAMETEL_ADMIN_V2
     if (!xtSipAdminOk(req, res)) return;
     try { const rows = await XameTelAdminLog.find({}).sort({ at: -1 }).limit(100).lean(); res.json({ success: true, rows }); }
