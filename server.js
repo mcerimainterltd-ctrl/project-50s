@@ -5710,14 +5710,23 @@ app.post('/api/contacts/match', async (req, res) => {
             return res.json({ success: true, matched: {} });
         }
 
+        // CONTACT_MATCH_NG_V1: also try the international form of local Nigerian numbers; answer with the text the app sent
+        const variants = new Map(); // stored-form -> [what the app sent]
+        const addV = (v, orig) => { if (!v) return; if (!variants.has(v)) variants.set(v, []); variants.get(v).push(orig); };
+        for (const p of normalized) {
+            addV(p, p);
+            if (/^0[789]\d{9}$/.test(p)) addV('+234' + p.slice(1), p);
+            else if (/^234\d{10}$/.test(p)) addV('+' + p, p);
+            else if (/^00\d{8,15}$/.test(p)) addV('+' + p.slice(2), p);
+        }
         const users = await User.find({
-            phone: { $in: normalized }
+            phone: { $in: [...variants.keys()] }
         }).select('xameId firstName lastName profilePic phone').lean();
 
         const matched = {};
         for (const u of users) {
             if (u.phone) {
-                matched[normalize(u.phone)] = {
+                for (const sent of (variants.get(normalize(u.phone)) || [normalize(u.phone)])) matched[sent] = {
                     xameId: u.xameId,
                     name: `${u.firstName} ${u.lastName}`.trim(),
                     profilePic: u.profilePic || '',
