@@ -6082,6 +6082,31 @@ async function _esOwnerGuard(req, res, next) {
 app.use('/api/extra-security', _esOwnerGuard);
 // ── END EXTRA-SECURITY-GUARD-INJECT ──
 
+// PHONE_CLAIM_V1: a logged-in user saves a number they just verified by code (send-otp + verify-otp) as their verified phone
+app.post('/api/account/claim-verified-phone', async (req, res) => {
+    try {
+        const u = await getAuthenticatedUserFromSession(req).catch(() => null);
+        if (!u) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+        const phone = normalizeInternationalPhone((req.body || {}).phone);
+        if (!phone) return res.status(400).json({ success: false, message: 'Phone number must be in international format starting with +.' });
+        global.verifiedPhones = global.verifiedPhones || {};
+        const vp = global.verifiedPhones[phone];
+        if (!vp || !vp.verified || new Date() > vp.expires) return res.status(400).json({ success: false, message: 'Please verify this number with the code first.' });
+        const taken = await User.findOne({ phone, xameId: { $ne: u.xameId } }).select('_id').lean();
+        if (taken) return res.status(409).json({ success: false, message: 'This phone number is already verified on another account.' });
+        const doc = await User.findOne({ xameId: u.xameId }).select('unverifiedPhone extraSecurity').lean();
+        const set = { phone };
+        if (doc && doc.unverifiedPhone === phone) set.unverifiedPhone = '';
+        if (doc && (!doc.extraSecurity || !doc.extraSecurity.phone)) set['extraSecurity.phone'] = phone;
+        await User.updateOne({ xameId: u.xameId }, { $set: set });
+        delete global.verifiedPhones[phone];
+        console.log('PHONE_CLAIM_V1 ' + u.xameId + ' verified phone saved');
+        res.json({ success: true, phone });
+    } catch (err) {
+        if (err && err.code === 11000) return res.status(409).json({ success: false, message: 'This phone number is already verified on another account.' });
+        res.status(500).json({ success: false, message: 'Server error.' });
+    }
+});
 app.post('/api/extra-security/setup', async (req, res) => {
     const { userId, email, phone, enabled } = req.body;
     try {
