@@ -6124,7 +6124,9 @@ app.get('/api/extra-security/:userId', async (req, res) => {
     try {
         const user = await User.findOne({ xameId: userId });
         if (!user) return res.status(404).json({ success: false });
-        res.json({ success: true, extraSecurity: user.extraSecurity || { enabled: false, email: '', phone: '' } });
+        const es = user.extraSecurity || { enabled: false, email: '', phone: '' }; // PHONE_CLAIM_V2: tell the sheet whether the number shown is the verified one
+        const pv = !!(user.phone && es.phone && String(user.phone) === String(normalizeInternationalPhone(es.phone) || es.phone));
+        res.json({ success: true, extraSecurity: es, phoneVerified: pv });
     } catch (err) { res.status(500).json({ success: false }); }
 });
 
