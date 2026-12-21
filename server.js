@@ -554,6 +554,11 @@ const platformRevenueSchema = new mongoose.Schema({
     flwFee:    { type: Number, required: true }, // what Flutterwave actually charges us
     userFee:   { type: Number, required: true }, // what we charge the user
     ourMargin: { type: Number, required: true }, // userFee - flwFee
+    realCostUsd: { type: Number }, // XAMETEL_RECONCILE_V1: filled in after the call, from the provider's real price
+    realCostNgn: { type: Number },
+    realMargin:  { type: Number },
+    reconciledAt: { type: Date, default: null },
+    reconcileNote: { type: String },
     currency:  { type: String, default: 'NGN' },
     ts:        { type: Date, default: Date.now },
 });
@@ -2019,7 +2024,9 @@ const xameTelSettingSchema = new mongoose.Schema({
     personalLimitConcurrent: { type: Number, default: null },
     personalLimitSearch: { type: Number, default: null },
     adminAlertIds: { type: String, default: null }, // XAMETEL_ADMIN_V2
-    iceRelayEnabled: { type: Boolean, default: null } // CALL_RELAY_V1
+    iceRelayEnabled: { type: Boolean, default: null }, // CALL_RELAY_V1
+    fxUsdNgn: { type: Number, default: null }, // XAMETEL_RECONCILE_V1
+    sipUsdPerMin: { type: Number, default: null }
 }, { timestamps: true });
 const XameTelSetting = mongoose.model('XameTelSetting', xameTelSettingSchema);
 // XAMETEL_SIP_BLOCK_V1: numbers starting with a prefix in XAMETEL_SIP_BLOCK_PREFIXES (comma separated, e.g. 234701) skip SIP and use Twilio
@@ -10355,9 +10362,54 @@ async function xameTelLineHealthOnce() {
 setInterval(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xameTelLineHealthOnce).catch(() => {}); }, 60 * 60 * 1000).unref(); // JOB_LOCK_V1
 setTimeout(() => { withJobLock('xametel_line_health', 30 * 60000, 55 * 60000, xameTelLineHealthOnce).catch(() => {}); }, 2 * 60 * 1000).unref(); // JOB_LOCK_V1
 
+// XAMETEL_RECONCILE_V1: record the real cost of every settled XameTel call and correct the platform-wallet margin
+let _xtRecAlertAt = 0;
+async function xameTelReconcileOnce() {
+    if (!twilioClient || mongoose.connection.readyState !== 1) return;
+    const cfg = await getXameTelPersonalCfg();
+    const fx = Number(cfg.fxUsdNgn) || 1450, sipUsd = Number(cfg.sipUsdPerMin) || 0.19;
+    const now = Date.now();
+    const rows = await PlatformRevenue.find({ type: /^xametel_pstn/, reconciledAt: null, ts: { $lt: new Date(now - 5 * 60000), $gt: new Date(now - 3 * 86400000) } }).sort({ ts: 1 }).limit(40).lean();
+    for (const r of rows) {
+        try {
+            const sid = String(r.txRef || '');
+            if (!/^CA[0-9a-f]{32}$/i.test(sid)) { await PlatformRevenue.updateOne({ _id: r._id, reconciledAt: null }, { $set: { reconciledAt: new Date(), reconcileNote: 'no call sid' } }); continue; }
+            const parent = await twilioClient.calls(sid).fetch();
+            const kids = await twilioClient.calls.list({ parentCallSid: sid, limit: 20 });
+            const legs = [parent].concat(kids);
+            const old = now - new Date(r.ts).getTime() > 24 * 3600000;
+            if (!old && legs.some(c => c.price == null && Number(c.duration || 0) > 0)) continue; // Twilio has not priced it yet; retry later
+            let usd = legs.reduce((a, c) => a + Math.abs(Number(c.price || 0)), 0);
+            const isEco = /_uk$/.test(r.type);
+            if (isEco) { const sipSecs = kids.reduce((a, c) => a + (String(c.to || '').startsWith('sip:') ? Number(c.duration || 0) : 0), 0); usd += sipUsd * sipSecs / 60; }
+            const realCostNgn = Math.round(usd * fx);
+            const realMargin = Number(r.amount || 0) - realCostNgn;
+            const claimed = await PlatformRevenue.findOneAndUpdate({ _id: r._id, reconciledAt: null }, { $set: { reconciledAt: new Date(), realCostUsd: Math.round(usd * 10000) / 10000, realCostNgn, realMargin } }, { new: true });
+            if (!claimed) continue;
+            const isTest = /_test/.test(r.type);
+            const creditOn = process.env.XAMETEL_PLATFORM_CREDIT === 'true';
+            const credited = (!isTest && creditOn && Number(r.flwFee) > 0 && Number(r.ourMargin) > 0) ? Number(r.ourMargin) : 0;
+            const shouldBe = (!isTest && creditOn) ? Math.max(0, realMargin) : 0;
+            const delta = Math.round(shouldBe - credited);
+            if (delta !== 0) {
+                const ts = new Date();
+                await Wallet.updateOne({ xameId: PLATFORM_WALLET_ID }, { $inc: { balance: delta }, $push: { transactions: { $each: [{ id: 'xametel-margin-adj:' + sid, label: delta < 0 ? 'XameTel margin correction' : 'XameTel margin adjustment', icon: '📞', amount: delta, type: delta < 0 ? 'debit' : 'credit', status: 'Completed', ref: sid, source: 'xametel_margin_adj', ts }], $position: 0, $slice: 100 } }, $set: { updatedAt: ts } });
+            }
+            console.log('XAMETEL_RECONCILE_V1 ' + sid + ' ' + r.type + ' price=' + r.amount + ' est=' + r.flwFee + ' real=' + realCostNgn + ' margin=' + realMargin + ' adj=' + delta);
+            if (realMargin < 0 && !isTest && Date.now() - _xtRecAlertAt > 3600000) {
+                _xtRecAlertAt = Date.now();
+                const kind = isEco ? 'Economy' : (/_onnet/.test(r.type) ? 'on-net' : 'Standard');
+                for (const id of xtAdminAlertIds()) xtNotify(id, 'XameTel loss: a ' + kind + ' call cost about NGN ' + realCostNgn + ' but earned NGN ' + r.amount + '. Check prices in the Admin Console.').catch(() => {});
+            }
+        } catch (e) { console.warn('XAMETEL_RECONCILE_V1 ' + r.txRef + ' error:', e.message); }
+    }
+}
+setInterval(() => { withJobLock('xametel_reconcile', 9 * 60000, 9 * 60000, xameTelReconcileOnce).catch(() => {}); }, 10 * 60000).unref();
+setTimeout(() => { withJobLock('xametel_reconcile', 9 * 60000, 9 * 60000, xameTelReconcileOnce).catch(() => {}); }, 3 * 60000).unref();
+
 // XAMETEL_PERSONAL_ADMIN_V1: Admin Console controls for personal lines (same admin secret as the SIP card)
 function xtPersonalSettingsOut(cfg) {
-    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly, alertIds: _xtAlertIdsDb || '', alertIdsEnv: String(process.env.XAMETEL_ADMIN_ALERT_IDS || ''), iceRelay: xtIceRelayOn() }; // CALL_RELAY_V1
+    return { enabled: cfg.enabled, public: cfg.public, priceUS: cfg.priceUS, priceGB: cfg.priceGB, ukEnabled: cfg.ukEnabled, graceDays: cfg.graceDays, retries: cfg.retries, costUS: cfg.costUS, onnetRate: cfg.onnetRate, onnetEst: cfg.onnetEst, limitDailyCalls: cfg.limitDailyCalls, limitConcurrent: cfg.limitConcurrent, limitSearchHourly: cfg.limitSearchHourly, alertIds: _xtAlertIdsDb || '', alertIdsEnv: String(process.env.XAMETEL_ADMIN_ALERT_IDS || ''), iceRelay: xtIceRelayOn(), fxUsdNgn: cfg.fxUsdNgn, sipUsdPerMin: cfg.sipUsdPerMin }; // CALL_RELAY_V1
 }
 app.get('/api/admin/xametel/personal', async (req, res) => {
     if (!xtSipAdminOk(req, res)) return;
@@ -10390,6 +10442,8 @@ app.post('/api/admin/xametel/personal', async (req, res) => {
         if (!num('costUS', 'personalCostUS', 0, 1000000)) return res.status(400).json({ success: false, message: 'Cost must be from 0 to 1,000,000 NGN.' }); // XAMETEL_NUMBER_REVENUE_V1
         if (!num('onnetRate', 'personalOnnetRate', 1, 50000) || !num('onnetEst', 'personalOnnetEst', 0, 50000)) return res.status(400).json({ success: false, message: 'On-net rate must be 1-50,000 and its cost 0-50,000 NGN.' }); // XAMETEL_ONNET_V1
         if (!num('limitDailyCalls', 'personalLimitDaily', 1, 10000) || !num('limitConcurrent', 'personalLimitConcurrent', 1, 20) || !num('limitSearchHourly', 'personalLimitSearch', 1, 1000)) return res.status(400).json({ success: false, message: 'Limits: daily calls 1-10,000, concurrent 1-20, searches per hour 1-1,000.' }); // XAMETEL_LIMITS_V1
+        if (!num('fxUsdNgn', 'fxUsdNgn', 100, 100000)) return res.status(400).json({ success: false, message: 'Exchange rate must be 100 to 100,000 NGN per US$.' }); // XAMETEL_RECONCILE_V1
+        if (b.sipUsdPerMin !== undefined && b.sipUsdPerMin !== null && b.sipUsdPerMin !== '') { const v = Number(b.sipUsdPerMin); if (!Number.isFinite(v) || v < 0 || v > 5) return res.status(400).json({ success: false, message: 'Economy provider cost must be 0 to 5 US$ per minute.' }); upd.sipUsdPerMin = Math.round(v * 10000) / 10000; }
         if (b.alertIds !== undefined && b.alertIds !== null) { // XAMETEL_ADMIN_V2
             const ids = String(b.alertIds).split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
             if (ids.length > 10 || ids.some(x => !/^\d{6,20}$/.test(x))) return res.status(400).json({ success: false, message: 'Staff alert accounts: up to 10 XameIDs, digits only, separated by commas.' });
@@ -10565,7 +10619,7 @@ app.get('/api/call-credits/rates', async (req, res) => {
 const XT_NUM_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 async function getXameTelPersonalCfg() {
     const out = { enabled: xameTelPersonalEnabled(), public: process.env.XAMETEL_PERSONAL_PUBLIC === 'true',
-        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725), onnetRate: Number(process.env.XAMETEL_ONNET_RATE || 100), onnetEst: Number(process.env.XAMETEL_ONNET_EST || 15), limitDailyCalls: 100, limitConcurrent: 2, limitSearchHourly: 30 };
+        priceUS: Number(process.env.XAMETEL_PERSONAL_PRICE_US || 0) || null, priceGB: null, ukEnabled: false, graceDays: 7, retries: 1, costUS: Number(process.env.XAMETEL_PERSONAL_COST_US || 1725), onnetRate: Number(process.env.XAMETEL_ONNET_RATE || 100), onnetEst: Number(process.env.XAMETEL_ONNET_EST || 15), limitDailyCalls: 100, limitConcurrent: 2, limitSearchHourly: 30, fxUsdNgn: 1450, sipUsdPerMin: 0.19 }; // XAMETEL_RECONCILE_V1 defaults
     try {
         const d = await XameTelSetting.findOne({ key: 'sip' }).lean();
         if (d) {
@@ -10579,6 +10633,8 @@ async function getXameTelPersonalCfg() {
             if (typeof d.personalLimitDaily === 'number' && d.personalLimitDaily >= 1) out.limitDailyCalls = d.personalLimitDaily; // XAMETEL_LIMITS_V1
             if (typeof d.personalLimitConcurrent === 'number' && d.personalLimitConcurrent >= 1) out.limitConcurrent = d.personalLimitConcurrent;
             if (typeof d.personalLimitSearch === 'number' && d.personalLimitSearch >= 1) out.limitSearchHourly = d.personalLimitSearch;
+            if (typeof d.fxUsdNgn === 'number' && d.fxUsdNgn >= 100) out.fxUsdNgn = d.fxUsdNgn; // XAMETEL_RECONCILE_V1
+            if (typeof d.sipUsdPerMin === 'number' && d.sipUsdPerMin >= 0) out.sipUsdPerMin = d.sipUsdPerMin;
             if (d.personalGraceDays > 0) out.graceDays = d.personalGraceDays;
             if (typeof d.personalRetries === 'number' && d.personalRetries >= 0 && d.personalRetries <= 2) out.retries = d.personalRetries; // XAMETEL_PERSONAL_RETRY_V1
         }
@@ -14688,7 +14744,9 @@ async function xametelSweepOnce() {
         if (await WalletTransferLedger.findOne({ userId: PLATFORM_WALLET_ID, reference }).lean()) return;
         const w = await Wallet.findOne({ xameId: PLATFORM_WALLET_ID }).select('balance currency').lean();
         if (!w || String(w.currency || 'NGN').toUpperCase() !== 'NGN') return;
-        const avail = Math.floor(Number(w.balance || 0)) - keep;
+        const pendAgg = await PlatformRevenue.aggregate([{ $match: { type: { $regex: '^xametel_pstn(?!_test)' }, reconciledAt: null, ourMargin: { $gt: 0 } } }, { $group: { _id: null, s: { $sum: '$ourMargin' } } }]); // XAMETEL_RECONCILE_V1: hold back margins not yet checked against real costs
+        const pending = Math.ceil((pendAgg[0] && pendAgg[0].s) || 0);
+        const avail = Math.floor(Number(w.balance || 0)) - keep - pending;
         const amount = Math.floor(Math.min(max, avail - xametelSweepFee(Math.min(max, avail))));
         if (!(amount >= min)) return;
         const fee = xametelSweepFee(amount);
