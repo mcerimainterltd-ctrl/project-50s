@@ -50,14 +50,17 @@ module.exports = function installFundsCheck(deps) {
             Deposit ? Deposit.aggregate([{ $match: { status: { $in: ['active', 'held'] } } }, { $group: { _id: null, principal: { $sum: '$principal' }, interest: { $sum: '$interest' } } }]) : [],
             WalletTransferLedger.aggregate([{ $match: { status: { $in: ['reserved', 'submitted', 'unknown'] }, currency: 'NGN' } }, { $group: { _id: null, total: { $sum: '$totalDebit' }, count: { $sum: 1 } } }])
         ]);
+        const Esusu = mongoose.models.XamePayEsusuGroup;
+        const groups = Esusu ? await Esusu.aggregate([{ $group: { _id: null, held: { $sum: '$held' } } }]) : [];
+        const esusu = round(groups[0] && groups[0].held);
         const ngn = wallets.find(w => w._id === 'NGN') || { users: 0, owed: 0, below: 0 };
         const d = deposits[0] || { principal: 0, interest: 0 }, m = moving[0] || { total: 0, count: 0 };
         const have = round(held.reduce((a, p) => a + (p.ok ? p.available : 0), 0));
-        const owe = round(ngn.owed + d.principal + d.interest + m.total);
+        const owe = round(ngn.owed + d.principal + d.interest + m.total + esusu);
         const complete = held.every(p => p.ok);
         return { checkedAt: new Date(), providers: held, have, owe, difference: round(have - owe),
             status: have >= owe ? 'covered' : (complete ? 'short' : 'incomplete'),
-            owed: { wallets: round(ngn.owed), walletUsers: ngn.users, deposits: round(d.principal), interest: round(d.interest), transfersInProgress: round(m.total), transferCount: m.count },
+            owed: { wallets: round(ngn.owed), walletUsers: ngn.users, deposits: round(d.principal), interest: round(d.interest), esusu, transfersInProgress: round(m.total), transferCount: m.count },
             belowZero: round(ngn.below), platformProfit: round(platform && platform.balance),
             otherCurrencies: wallets.filter(w => w._id !== 'NGN' && w.owed > 0).map(w => ({ currency: w._id, owed: round(w.owed), users: w.users })) };
     }

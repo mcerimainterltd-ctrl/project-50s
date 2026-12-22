@@ -1022,6 +1022,7 @@ async function fdFunds() {
     line('Money you owe: ' + fdNaira(r.owe), 'font-weight:600;margin-top:8px');
     line('User wallets (' + r.owed.walletUsers + '): ' + fdNaira(r.owed.wallets));
     line('Fixed deposits: ' + fdNaira(r.owed.deposits) + ', interest ' + fdNaira(r.owed.interest));
+    line('Esusu groups: ' + fdNaira(r.owed.esusu));
     line('Transfers in progress (' + r.owed.transferCount + '): ' + fdNaira(r.owed.transfersInProgress));
     line('Company wallet, not counted above: ' + fdNaira(r.platformProfit), 'margin-top:8px;color:#9CA3AF');
     if (r.belowZero < 0) line('Wallets below zero: ' + fdNaira(r.belowZero), 'color:#FBBF24');

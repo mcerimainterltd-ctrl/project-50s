@@ -17027,6 +17027,15 @@ app.get('/api/wallet/convert/quote', async (req, res) => {
     }
 });
 
+// XAMEPAY_ESUSU_V1: contribution groups (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-esusu')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        convertCheckPin: (...a) => convertCheckPin(...a),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_ESUSU_V1 not loaded:', e.message); }
+
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,
