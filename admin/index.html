@@ -256,6 +256,7 @@
     <button class="tab" onclick="switchTab('xametel',this)" id="xametel-tab">📞 XameTel</button>
     <button class="tab" onclick="switchTab('xamelive',this)" id="xamelive-tab">🔴 XameLive</button>
     <button class="tab" onclick="switchTab('fixeddeposit',this)" id="fixeddeposit-tab">🏦 Fixed Deposit</button>
+    <button class="tab" onclick="switchTab('esusu',this)" id="esusu-tab">🤝 Esusu</button>
   </div>
 
   <!-- USERS TAB -->
@@ -750,6 +751,36 @@
       </div>
     </div>
   </div>
+  <!-- XAMEPAY_ESUSU_ADMIN_V1 -->
+  <div id="tab-esusu" class="content hidden">
+    <div class="card">
+      <div class="sl">XAMEPAY ESUSU GROUPS</div>
+      <div class="field"><label class="label" for="es-secret">Admin secret</label>
+        <input type="password" id="es-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')esLoad()"></div>
+      <button class="btn btn-primary" onclick="esLoad()">Load</button>
+      <div id="es-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="es-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card"><div class="sl">TOTALS</div><div id="es-totals" style="font-size:14px;line-height:1.8"></div></div>
+      <div class="card">
+        <div class="sl">RULES FOR NEW GROUPS</div>
+        <div class="field"><label class="label" for="es-minContribution">Lowest payment (NGN)</label><input type="number" min="0" step="any" id="es-minContribution" class="input"></div>
+        <div class="field"><label class="label" for="es-maxContribution">Highest payment (NGN)</label><input type="number" min="0" step="any" id="es-maxContribution" class="input"></div>
+        <div class="field"><label class="label" for="es-maxMembers">Most members in a group (up to 30)</label><input type="number" min="0" step="any" id="es-maxMembers" class="input"></div>
+        <div class="field"><label class="label" for="es-maxGroupsPerUser">Groups a user can be in at once</label><input type="number" min="0" step="any" id="es-maxGroupsPerUser" class="input"></div>
+        <div class="field"><label class="label" for="es-depositRounds">Security deposit (number of payments)</label><input type="number" min="0" step="any" id="es-depositRounds" class="input"></div>
+        <div class="field"><label class="label" for="es-graceDays">Days allowed for late payment</label><input type="number" min="0" step="any" id="es-graceDays" class="input"></div>
+        <div class="field"><label class="label" for="es-feePercent">Your fee on each payout (%)</label><input type="number" min="0" step="any" id="es-feePercent" class="input"></div>
+      </div>
+      <div class="card">
+        <div class="sl">ACCESS</div>
+        <div class="field"><label class="label" for="es-custodianName">Institution holding the money (shown to users)</label><input id="es-custodianName" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="es-testers">Test accounts (XameIDs, separated by commas)</label><input id="es-testers" class="input mono"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="es-enabled"> Available to ALL users</label>
+        <button class="btn btn-primary btn-full" id="es-save" onclick="esSave()">Save</button>
+      </div>
+    </div>
+  </div>
   <div id="tab-log" class="content hidden">
     <div class="card">
       <div class="sl">ACTION LOG</div>
@@ -836,7 +867,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1048,6 +1079,49 @@ async function fdSave() {
   if (!r) { fdEl('msg').scrollIntoView({ block: 'center' }); return; }
   if (await fdLoad()) fdEl('msg').textContent = 'Saved. ' + fdEl('msg').textContent.replace('Loaded. ', '');
   fdEl('msg').scrollIntoView({ block: 'center' });
+}
+// XAMEPAY_ESUSU_ADMIN_V1: Esusu settings. Existing groups keep the rules their members accepted.
+const ES_NUMBERS = ['minContribution', 'maxContribution', 'maxMembers', 'maxGroupsPerUser', 'depositRounds', 'graceDays', 'feePercent'];
+const esEl = id => document.getElementById('es-' + id);
+let esWasEnabled = false;
+async function esCall(method, body) {
+  const secret = esEl('secret').value.trim();
+  if (!secret) { esEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/esusu', { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { esEl('msg').textContent = r.message || 'Request failed.'; return null; }
+    return r;
+  } catch (e) { esEl('msg').textContent = 'Request failed: ' + e.message; return null; }
+}
+async function esLoad() {
+  esEl('msg').textContent = 'Loading...';
+  const r = await esCall('GET');
+  if (!r) return false;
+  const st = r.settings;
+  ES_NUMBERS.forEach(function (k) { esEl(k).value = st[k]; });
+  esEl('custodianName').value = st.custodianName || ''; esEl('testers').value = (st.testUserIds || []).join(', ');
+  esEl('enabled').checked = esWasEnabled = !!st.enabled;
+  const of = function (k) { return (r.totals || []).find(function (t) { return t._id === k; }) || { count: 0 }; };
+  const held = (r.totals || []).reduce(function (a, t) { return a + (t.held || 0); }, 0);
+  esEl('totals').textContent = '';
+  ['Waiting for members: ' + of('forming').count, 'Running: ' + of('active').count, 'Finished: ' + of('completed').count, 'Cancelled: ' + of('cancelled').count,
+    'Money held for groups: ' + fdNaira(held)].forEach(function (t) { const d = document.createElement('div'); d.textContent = t; esEl('totals').appendChild(d); });
+  esEl('body').classList.remove('hidden'); esEl('body').style.display = 'flex';
+  esEl('msg').textContent = 'Loaded. Esusu is ' + (st.enabled ? 'ON for all users.' : 'on for test accounts only.');
+  return true;
+}
+async function esSave() {
+  const enabled = esEl('enabled').checked;
+  if (!confirm(enabled && !esWasEnabled ? 'This makes Esusu available to ALL users and moves real money. Continue?' : 'Save these rules? They apply to new groups only.')) return;
+  const body = { enabled: enabled, custodianName: esEl('custodianName').value,
+    testUserIds: esEl('testers').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) };
+  ES_NUMBERS.forEach(function (k) { body[k] = esEl(k).value; });
+  esEl('save').disabled = true;
+  const r = await esCall('POST', body);
+  esEl('save').disabled = false;
+  if (r && await esLoad()) esEl('msg').textContent = 'Saved. ' + esEl('msg').textContent.replace('Loaded. ', '');
+  esEl('msg').scrollIntoView({ block: 'center' });
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');
