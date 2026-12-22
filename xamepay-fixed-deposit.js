@@ -179,6 +179,20 @@ module.exports = function installFixedDeposit(deps) {
         return next();
     });
 
+    // Self-service account deletion removes the wallet, so it also waits for open deposits.
+    // The password is checked first, so nobody else can learn that a deposit exists.
+    app.post('/api/account/delete', async (req, res, next) => {
+        const b = req.body || {};
+        const userId = String(b.userId || '').trim();
+        if (!userId || !b.password) return next();
+        try {
+            if (!(await Deposit.countDocuments({ userId, status: { $in: OPEN } }))) return next();
+            const user = await mongoose.model('User').findOne({ xameId: userId }).lean();
+            if (!user || !(await require('bcryptjs').compare(String(b.password), String(user.password || '')))) return next();
+            return fail(res, 409, 'FIXED_DEPOSIT_OPEN', 'You have an open Fixed Deposit. Withdraw it or wait until it is paid out before deleting your account.');
+        } catch (err) { return handled(res, err, 'account delete guard'); }
+    });
+
     // User routes
     app.get('/api/wallet/fixed-deposit', async (req, res) => {
         try {
