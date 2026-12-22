@@ -18,6 +18,7 @@ module.exports = function installFixedDeposit(deps) {
     const depositSchema = new mongoose.Schema({
         userId:            { type: String, required: true },
         reference:         { type: String, required: true },
+        name:              { type: String, default: '' }, // XAMEPAY_FIXED_DEPOSIT_NAMES_V1: chosen by the user
         currency:          { type: String, required: true, default: CURRENCY },
         principal:         { type: Number, required: true, min: 0.01 },
         days:              { type: Number, required: true, min: 1 },
@@ -66,7 +67,9 @@ module.exports = function installFixedDeposit(deps) {
         console.error('XAMEPAY_FIXED_DEPOSIT_V1 ' + label + ' failed:', err && err.message);
         return fail(res, 500, 'FIXED_DEPOSIT_FAILED', 'Could not complete this right now. Check your deposits before trying again.');
     };
-    const view = d => ({ id: String(d._id), currency: d.currency, principal: d.principal, days: d.days,
+    const cleanName = v => Array.from(String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 30).join('').trim();
+    const titled = (text, d) => text + (d.name ? ' · ' + d.name : '') + ' · ' + d.days + ' days';
+    const view = d => ({ id: String(d._id), name: d.name || '', currency: d.currency, principal: d.principal, days: d.days,
         annualRatePercent: d.annualRatePercent, interest: d.interest, maturityAmount: money(d.principal + d.interest),
         autoRenew: Boolean(d.autoRenew), status: d.status, startAt: d.startAt, maturesAt: d.maturesAt,
         settledAt: d.settledAt, paidToWallet: d.paidToWallet });
@@ -112,14 +115,14 @@ module.exports = function installFixedDeposit(deps) {
                     { $set: { status: renew ? 'renewed' : 'paid', settledAt: now, paidToWallet: credit, heldReason: '' } },
                     { new: true, session });
                 if (!done) return null;
-                const label = renew ? 'Fixed Deposit interest · ' + d.days + ' days (renewed)' : 'Fixed Deposit matured · ' + d.days + ' days';
+                const label = renew ? titled('Fixed Deposit interest', d) + ' (renewed)' : titled('Fixed Deposit matured', d);
                 if (credit > 0) {
                     const w = await Wallet.findOneAndUpdate(walletMatch(d.userId),
                         walletChange(credit, entry('fd-pay-' + d._id, label, credit, 'credit', now), now), { new: true, session });
                     if (!w) throw appError(409, 'PAYOUT_HELD', 'Wallet missing or not in ' + CURRENCY);
                 }
                 if (renew) {
-                    await Deposit.create([{ userId: d.userId, reference: 'renew-' + d._id, currency: CURRENCY,
+                    await Deposit.create([{ userId: d.userId, reference: 'renew-' + d._id, name: d.name || '', currency: CURRENCY,
                         principal: d.principal, days: d.days, annualRatePercent: product.annualRatePercent,
                         interest: interestFor(d.principal, product.annualRatePercent, d.days), autoRenew: true,
                         startAt: now, maturesAt: new Date(now.getTime() + d.days * DAY_MS), renewedFrom: String(d._id) }], { session });
@@ -242,6 +245,7 @@ module.exports = function installFixedDeposit(deps) {
                 return fail(res, 400, 'AMOUNT_RANGE', 'Amount must be between ₦' + product.minAmount.toLocaleString('en-NG') +
                     ' and ₦' + product.maxAmount.toLocaleString('en-NG') + '.');
             }
+            const name = cleanName(b.name);
             const w = await checkPin(userId, b.pin);
             if (w.currency && w.currency !== CURRENCY) return fail(res, 400, 'CURRENCY', 'Fixed Deposit is only available for NGN wallets.');
 
@@ -251,7 +255,7 @@ module.exports = function installFixedDeposit(deps) {
                     const now = new Date();
                     // Debit first: two requests at once then queue on this wallet, so the limits below cannot be passed.
                     const upd = await Wallet.findOneAndUpdate({ ...walletMatch(userId), balance: { $gte: amount } },
-                        walletChange(-amount, entry('fd-open-' + reference, 'Fixed Deposit opened · ' + product.days + ' days', amount, 'debit', now), now),
+                        walletChange(-amount, entry('fd-open-' + reference, titled('Fixed Deposit opened', { name, days: product.days }), amount, 'debit', now), now),
                         { new: true, session });
                     if (!upd) throw appError(400, 'INSUFFICIENT_BALANCE', 'Insufficient balance.');
                     const open = await Deposit.find({ userId, status: { $in: OPEN } }).select('principal').session(session).lean();
@@ -261,7 +265,7 @@ module.exports = function installFixedDeposit(deps) {
                     if (money(open.reduce((t, d) => t + d.principal, 0) + amount) > s.maxTotalPerUser) {
                         throw appError(400, 'DEPOSIT_TOTAL_LIMIT', 'Your open deposits cannot be more than ₦' + s.maxTotalPerUser.toLocaleString('en-NG') + ' in total.');
                     }
-                    const [d] = await Deposit.create([{ userId, reference, currency: CURRENCY, principal: amount, days: product.days,
+                    const [d] = await Deposit.create([{ userId, reference, name, currency: CURRENCY, principal: amount, days: product.days,
                         annualRatePercent: product.annualRatePercent, interest: interestFor(amount, product.annualRatePercent, product.days),
                         autoRenew: b.autoRenew === true, startAt: now, maturesAt: new Date(now.getTime() + product.days * DAY_MS) }], { session });
                     return { deposit: d, balance: upd.balance };
@@ -296,7 +300,7 @@ module.exports = function installFixedDeposit(deps) {
                     { $set: { status: 'withdrawn_early', settledAt: now, paidToWallet: d.principal } }, { new: true, session });
                 if (!done) throw appError(409, 'DEPOSIT_CHANGED', 'This deposit has just changed. Please refresh.');
                 const w = await Wallet.findOneAndUpdate(walletMatch(userId),
-                    walletChange(d.principal, entry('fd-early-' + d._id, 'Fixed Deposit withdrawn early · ' + d.days + ' days', d.principal, 'credit', now), now),
+                    walletChange(d.principal, entry('fd-early-' + d._id, titled('Fixed Deposit withdrawn early', d), d.principal, 'credit', now), now),
                     { new: true, session });
                 if (!w) throw appError(409, 'CURRENCY', 'Your wallet must be in NGN to receive this deposit.');
                 return { deposit: done, balance: w.balance };
@@ -316,6 +320,19 @@ module.exports = function installFixedDeposit(deps) {
             if (!d) return fail(res, 404, 'NOT_FOUND', 'Deposit not found or already closed.');
             return res.json({ success: true, deposit: view(d) });
         } catch (err) { return handled(res, err, 'auto-renew'); }
+    });
+
+    app.post('/api/wallet/fixed-deposit/rename', async (req, res) => {
+        const b = req.body || {};
+        const userId = String(b.userId || '').trim();
+        try {
+            if (!userId || !mongoose.isValidObjectId(b.id) || typeof b.name !== 'string') return fail(res, 400, 'BAD_REQUEST', 'Invalid request.');
+            if (!(await requireWalletSessionOwner(req, res, userId))) return;
+            const d = await Deposit.findOneAndUpdate({ _id: String(b.id), userId, status: { $in: OPEN } },
+                { $set: { name: cleanName(b.name) } }, { new: true }).lean();
+            if (!d) return fail(res, 404, 'NOT_FOUND', 'Deposit not found or already closed.');
+            return res.json({ success: true, deposit: view(d) });
+        } catch (err) { return handled(res, err, 'rename'); }
     });
 
     // Admin: settings and totals

@@ -255,6 +255,7 @@
     <button class="tab" onclick="switchTab('wallet',this)" id="wallet-tab">💰 Wallet</button>
     <button class="tab" onclick="switchTab('xametel',this)" id="xametel-tab">📞 XameTel</button>
     <button class="tab" onclick="switchTab('xamelive',this)" id="xamelive-tab">🔴 XameLive</button>
+    <button class="tab" onclick="switchTab('fixeddeposit',this)" id="fixeddeposit-tab">🏦 Fixed Deposit</button>
   </div>
 
   <!-- USERS TAB -->
@@ -711,6 +712,38 @@
     </div>
   </div>
 
+  <!-- XAMEPAY_FIXED_DEPOSIT_ADMIN_V1 -->
+  <div id="tab-fixeddeposit" class="content hidden">
+    <div class="card">
+      <div class="sl">XAMEPAY FIXED DEPOSIT</div>
+      <div class="field"><label class="label" for="fd-secret">Admin secret</label>
+        <input type="password" id="fd-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')fdLoad()"></div>
+      <button class="btn btn-primary" onclick="fdLoad()">Load</button>
+      <div id="fd-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="fd-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card">
+        <div class="sl">TOTALS</div>
+        <div id="fd-totals" style="font-size:14px;line-height:1.8"></div>
+        <div id="fd-held" style="font-size:13px;line-height:1.7;color:#FBBF24"></div>
+      </div>
+      <div class="card">
+        <div class="sl">DURATIONS AND RATES (NGN)</div>
+        <div id="fd-products"></div>
+        <button class="btn btn-ghost" onclick="fdAddProduct()">+ Add duration</button>
+      </div>
+      <div class="card">
+        <div class="sl">LIMITS AND ACCESS</div>
+        <div class="field"><label class="label" for="fd-max-open">Open deposits allowed per user</label><input type="number" min="1" id="fd-max-open" class="input"></div>
+        <div class="field"><label class="label" for="fd-max-total">Total allowed per user (NGN)</label><input type="number" min="1" id="fd-max-total" class="input"></div>
+        <div class="field"><label class="label" for="fd-custodian">Institution holding the deposits (shown to users)</label><input id="fd-custodian" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="fd-testers">Test accounts (XameIDs, separated by commas)</label><input id="fd-testers" class="input mono"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="fd-early"> Allow early withdrawal (no interest)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="fd-enabled"> Available to ALL users</label>
+        <button class="btn btn-primary btn-full" id="fd-save" onclick="fdSave()">Save</button>
+      </div>
+    </div>
+  </div>
   <div id="tab-log" class="content hidden">
     <div class="card">
       <div class="sl">ACTION LOG</div>
@@ -797,7 +830,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -903,6 +936,85 @@ function xtSipFill(r) {
   const tid = document.getElementById('xt-test-ids'); tid.value = r.settings.testIds || ''; tid.dataset.loaded = '1';
   const usv = r.settings.us || {};
   ['NG','US','CA','GH','KE','default'].forEach(function (k) { const el = document.getElementById('xt-us-' + k); if (el && usv[k] != null) el.value = usv[k]; });
+}
+// XAMEPAY_FIXED_DEPOSIT_ADMIN_V1: Fixed Deposit settings. Open deposits keep their own rate.
+let fdWasEnabled = false;
+const fdEl = id => document.getElementById('fd-' + id);
+const fdNaira = n => 'NGN ' + Number(n || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+async function fdCall(method, body) {
+  const secret = fdEl('secret').value.trim();
+  if (!secret) { fdEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/fixed-deposit', { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { fdEl('msg').textContent = r.message || 'Request failed.'; return null; }
+    return r;
+  } catch (e) { fdEl('msg').textContent = 'Request failed: ' + e.message; return null; }
+}
+function fdAddProduct(p) {
+  p = p || { active: true };
+  const row = document.createElement('div');
+  row.className = 'fd-row';
+  row.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid #1F2937';
+  [['days', 'Days'], ['annualRatePercent', 'Yearly rate %'], ['minAmount', 'Minimum'], ['maxAmount', 'Maximum']].forEach(function (f) {
+    const l = document.createElement('label'); l.className = 'label'; l.textContent = f[1];
+    const i = document.createElement('input'); i.type = 'number'; i.min = '0'; i.step = 'any'; i.className = 'input'; i.dataset.k = f[0];
+    i.value = p[f[0]] != null ? p[f[0]] : ''; i.style.marginTop = '6px';
+    l.appendChild(i); row.appendChild(l);
+  });
+  const on = document.createElement('label'); on.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:13px';
+  const c = document.createElement('input'); c.type = 'checkbox'; c.dataset.k = 'active'; c.checked = !!p.active;
+  on.appendChild(c); on.appendChild(document.createTextNode('On'));
+  const x = document.createElement('button'); x.className = 'btn btn-ghost'; x.textContent = 'Remove'; x.onclick = function () { row.remove(); };
+  row.appendChild(on); row.appendChild(x);
+  fdEl('products').appendChild(row);
+}
+function fdFill(st) {
+  fdEl('products').textContent = '';
+  (st.products || []).slice().sort(function (a, b) { return a.days - b.days; }).forEach(fdAddProduct);
+  fdEl('max-open').value = st.maxOpenPerUser; fdEl('max-total').value = st.maxTotalPerUser;
+  fdEl('custodian').value = st.custodianName || ''; fdEl('testers').value = (st.testUserIds || []).join(', ');
+  fdEl('early').checked = !!st.allowEarlyWithdrawal; fdEl('enabled').checked = fdWasEnabled = !!st.enabled;
+}
+async function fdLoad() {
+  fdEl('msg').textContent = 'Loading...';
+  const r = await fdCall('GET');
+  if (!r) return false;
+  fdFill(r.settings);
+  const open = (r.totals || []).filter(function (t) { return t._id === 'active' || t._id === 'held'; });
+  const sum = function (k) { return open.reduce(function (a, t) { return a + (t[k] || 0); }, 0); };
+  fdEl('totals').textContent = '';
+  ['Open deposits: ' + sum('count'), 'Money held: ' + fdNaira(sum('principal')), 'Interest owed: ' + fdNaira(sum('interest'))].forEach(function (t) {
+    const d = document.createElement('div'); d.textContent = t; fdEl('totals').appendChild(d);
+  });
+  fdEl('held').textContent = '';
+  (r.held || []).forEach(function (h) {
+    const d = document.createElement('div');
+    d.textContent = 'Payout delayed: ' + h.userId + ', ' + fdNaira(h.principal + h.interest) + '. ' + (h.heldReason || '');
+    fdEl('held').appendChild(d);
+  });
+  fdEl('body').classList.remove('hidden'); fdEl('body').style.display = 'flex';
+  fdEl('msg').textContent = 'Loaded. Fixed Deposit is ' + (r.settings.enabled ? 'ON for all users.' : 'on for test accounts only.');
+  return true;
+}
+async function fdSave() {
+  const products = Array.from(document.querySelectorAll('#fd-products .fd-row')).map(function (row) {
+    const p = {};
+    row.querySelectorAll('input').forEach(function (i) { p[i.dataset.k] = i.type === 'checkbox' ? i.checked : Number(i.value); });
+    return p;
+  });
+  const enabled = fdEl('enabled').checked;
+  const ask = enabled && !fdWasEnabled ? 'This makes Fixed Deposit available to ALL users and takes real money. Continue?'
+    : 'Save these figures? New deposits and renewals use them immediately. Open deposits keep their rate.';
+  if (!confirm(ask)) return;
+  fdEl('save').disabled = true;
+  const r = await fdCall('POST', { products: products, maxOpenPerUser: Number(fdEl('max-open').value), maxTotalPerUser: Number(fdEl('max-total').value),
+    custodianName: fdEl('custodian').value, testUserIds: fdEl('testers').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean),
+    allowEarlyWithdrawal: fdEl('early').checked, enabled: enabled });
+  fdEl('save').disabled = false;
+  if (!r) { fdEl('msg').scrollIntoView({ block: 'center' }); return; }
+  if (await fdLoad()) fdEl('msg').textContent = 'Saved. ' + fdEl('msg').textContent.replace('Loaded. ', '');
+  fdEl('msg').scrollIntoView({ block: 'center' });
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');
