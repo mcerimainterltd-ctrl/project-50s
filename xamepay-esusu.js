@@ -22,6 +22,13 @@ function dueDate(startAt, frequency, n) {
     return d;
 }
 
+// XAMEPAY_ESUSU_TOGETHER_V1: payments that fit before the collection date; the last one is at least a day before it.
+function countPayments(startAt, frequency, collectAt) {
+    let n = 0;
+    while (n < 400 && dueDate(startAt, frequency, n + 1).getTime() <= new Date(collectAt).getTime() - DAY_MS) n++;
+    return n;
+}
+
 module.exports = function installEsusu(deps) {
     const { app, mongoose, Wallet, PlatformRevenue, platformWalletId, requireWalletSessionOwner, verifyAdminSecret, convertCheckPin, withJobLock } = deps;
     const crypto = require('crypto');
@@ -42,7 +49,8 @@ module.exports = function installEsusu(deps) {
         graceDays:    { type: Number, required: true, min: 0 },
         feePercent:   { type: Number, required: true, min: 0 },
         status:       { type: String, enum: ['forming', 'active', 'completed', 'cancelled'], default: 'forming' },
-        members:      [{ _id: false, userId: String, name: String, deposit: Number, joinedAt: Date }], // order = turn order
+        members:      [{ _id: false, userId: String, name: String, deposit: Number, joinedAt: Date,
+                         saved: Number, missed: Number, paidOut: Number, fee: Number, collectedAt: Date }], // order = turn order
         rounds:       [{ _id: false, n: Number, recipientId: String, dueAt: Date, status: { type: String, default: 'open' },
                          paidOutAt: { type: Date, default: null }, paidOut: { type: Number, default: 0 }, fee: { type: Number, default: 0 }, payments: [payment] }],
         round:        { type: Number, default: 0 },
@@ -51,6 +59,13 @@ module.exports = function installEsusu(deps) {
         nextActionAt: { type: Date, default: null },
         createdAt:    { type: Date, default: Date.now },
         cancelledAt:  { type: Date, default: null },              // XAMEPAY_CANCELLED_GROUPS_V1
+        // XAMEPAY_ESUSU_TOGETHER_V1: rounds hold only the payments still open or just closed; savings are kept per member
+        kind:         { type: String, enum: ['turns', 'together'], default: 'turns' },
+        collectAt:    { type: Date, default: null },
+        periods:      { type: Number, default: 0 },
+        nextDueAt:    { type: Date, default: null },
+        collectedAt:  { type: Date, default: null },
+        exited:       [{ _id: false, userId: String, name: String, paidOut: Number, fee: Number, at: Date }],
         rev:          { type: Number, default: 0 }
     }, { versionKey: false });
     groupSchema.index({ organiserId: 1, reference: 1 }, { unique: true, name: 'esusu_organiser_reference_unique' });
@@ -62,11 +77,11 @@ module.exports = function installEsusu(deps) {
         key: { type: String, required: true, unique: true },
         enabled: Boolean, testUserIds: { type: [String], default: undefined }, custodianName: String,
         minContribution: Number, maxContribution: Number, maxMembers: Number, maxGroupsPerUser: Number,
-        graceDays: Number, depositRounds: Number, feePercent: Number, updatedAt: Date
+        graceDays: Number, depositRounds: Number, feePercent: Number, togetherFeePercent: Number, updatedAt: Date
     }, { versionKey: false });
     const Setting = mongoose.model('XamePayEsusuSetting', settingSchema);
     const DEFAULTS = { enabled: false, testUserIds: [], custodianName: '', minContribution: 500, maxContribution: 100000,
-        maxMembers: 12, maxGroupsPerUser: 3, graceDays: 3, depositRounds: 1, feePercent: 0 };
+        maxMembers: 12, maxGroupsPerUser: 3, graceDays: 3, depositRounds: 1, feePercent: 0, togetherFeePercent: 5 };
     async function getSettings() {
         const s = (await Setting.findOne({ key: 'main' }).lean()) || {};
         const out = {};
@@ -109,7 +124,8 @@ module.exports = function installEsusu(deps) {
     }
     async function save(session, g) {
         const r = await Group.updateOne({ _id: g._id, rev: g.rev }, { $set: { status: g.status, members: g.members, rounds: g.rounds, round: g.round,
-            held: money(g.held), startAt: g.startAt, nextActionAt: g.nextActionAt, cancelledAt: g.cancelledAt || null }, $inc: { rev: 1 } }, { session });
+            held: money(g.held), startAt: g.startAt, nextActionAt: g.nextActionAt, cancelledAt: g.cancelledAt || null,
+            periods: g.periods || 0, nextDueAt: g.nextDueAt || null, collectedAt: g.collectedAt || null, exited: g.exited || [] }, $inc: { rev: 1 } }, { session });
         if (r.matchedCount !== 1) throw appError(409, 'GROUP_CHANGED', 'This group has just changed. Please refresh.');
         g.rev++;
         return g;
@@ -141,6 +157,7 @@ module.exports = function installEsusu(deps) {
                 if (!g.nextActionAt || g.nextActionAt > now) return null;
                 return cancelInside(session, g, now);
             }
+            if (g.kind === 'together') return g.status === 'active' ? advanceTogether(session, g, now) : null;
             const tag = r => g.name + ' · round ' + r.n + ' of ' + g.size;
 
             // Late payments from rounds already paid out go straight to the member who was short
@@ -219,6 +236,63 @@ module.exports = function installEsusu(deps) {
             return save(session, g);
         });
     }
+    // XAMEPAY_ESUSU_TOGETHER_V1
+    async function advanceTogether(session, g, now) {
+        const grace = Math.min(g.graceDays, g.frequency === 'daily' ? 1 : g.graceDays) * DAY_MS, collect = g.collectAt <= now;
+        while (g.round < g.periods && dueDate(g.startAt, g.frequency, g.round + 1) <= now) {
+            g.round++;
+            g.rounds.push({ n: g.round, recipientId: '', dueAt: dueDate(g.startAt, g.frequency, g.round), status: 'open', paidOutAt: null, paidOut: 0, fee: 0,
+                payments: g.members.map(m => ({ userId: m.userId, amount: g.contribution, paid: 0, fromDeposit: 0, paidAt: null })) });
+        }
+        for (const r of g.rounds.filter(x => x.status === 'open')) {
+            for (const p of r.payments) {
+                const due = left(p);
+                if (due <= 0 || !(await moveWallet(session, p.userId, -due, 'Esusu savings · ' + g.name + ' · payment ' + r.n + ' of ' + g.periods, now))) continue;
+                p.paid = p.amount; p.paidAt = now; g.held = money(g.held + due);
+                const m = g.members.find(x => x.userId === p.userId);
+                m.saved = money((m.saved || 0) + due);
+            }
+            const unpaid = r.payments.filter(p => left(p) > 0);
+            if (unpaid.length && !collect && now.getTime() < new Date(r.dueAt).getTime() + grace) continue;
+            for (const p of unpaid) { const m = g.members.find(x => x.userId === p.userId); m.missed = (m.missed || 0) + 1; }
+            r.status = 'closed'; r.paidOutAt = now;
+        }
+        g.rounds = g.rounds.filter(r => r.status === 'open' || now - new Date(r.paidOutAt) < 2 * DAY_MS);
+        const retry = new Date(now.getTime() + HOUR_MS);
+        if (collect) { // each member is paid on their own; one who cannot be paid yet is tried again and holds nobody up
+            for (const m of g.members) if (!m.collectedAt && await payTogether(session, g, m, 'Esusu collection · ', now)) m.collectedAt = now;
+            const done = g.members.every(m => m.collectedAt);
+            if (done) { g.status = 'completed'; g.collectedAt = now; }
+            g.nextDueAt = null; g.nextActionAt = done ? null : retry;
+            return save(session, g);
+        }
+        g.nextDueAt = g.round < g.periods ? dueDate(g.startAt, g.frequency, g.round + 1) : null;
+        g.nextActionAt = new Date(Math.min(new Date(g.collectAt).getTime(), g.nextDueAt ? g.nextDueAt.getTime() : Infinity, g.rounds.some(r => r.status === 'open') ? retry.getTime() : Infinity));
+        return save(session, g);
+    }
+    // Pays one member their own savings, less the fee. False when the wallet cannot be credited.
+    async function payTogether(session, g, m, label, now) {
+        const saved = money(m.saved || 0), fee = money(saved * g.feePercent / 100), net = money(saved - fee);
+        if (net > 0 && !(await moveWallet(session, m.userId, net, label + g.name, now))) return false;
+        if (fee > 0) {
+            const settle = app.locals.xamepaySettlement;
+            await creditOrStop(session, settle ? await settle.account('esusu', session) : platformWalletId, fee, 'Esusu fee · ' + g.name, now);
+            await PlatformRevenue.create([{ userId: m.userId, txRef: 'esusu-' + g._id + '-collect-' + m.userId, type: 'esusu_fee', amount: saved,
+                flwFee: 0, userFee: fee, ourMargin: fee, currency: CURRENCY }], { session });
+        }
+        g.held = money(g.held - saved); m.paidOut = net; m.fee = fee;
+        return true;
+    }
+    async function leaveTogether(session, g, m, now) {
+        if (m.collectedAt || g.collectAt <= now) throw appError(409, 'COLLECTING', 'It is collection day. Your savings are on their way to your wallet.');
+        if (!(await payTogether(session, g, m, 'Esusu savings returned · ', now))) throw appError(400, 'WALLET', 'Your wallet cannot receive this money right now.');
+        g.exited = (g.exited || []).concat({ userId: m.userId, name: m.name, paidOut: m.paidOut, fee: m.fee, at: now });
+        g.members = g.members.filter(x => x !== m);
+        for (const r of g.rounds) r.payments = r.payments.filter(p => p.userId !== m.userId);
+        if (!g.members.length) { g.status = 'completed'; g.nextActionAt = null; g.nextDueAt = null; g.rounds = []; }
+        return save(session, g);
+    }
+
     async function cancelInside(session, g, now) {
         for (const m of g.members) {
             await creditOrStop(session, m.userId, m.deposit, 'Esusu deposit returned · ' + g.name, now);
@@ -245,8 +319,15 @@ module.exports = function installEsusu(deps) {
     setTimeout(runJob, 150 * 1000).unref();
 
     // What a member may see: names and payment status, never other members' XameIDs.
+    function togetherView(g, me) {
+        const mine = g.rounds.filter(r => r.status === 'open').flatMap(r => r.payments.filter(p => me && p.userId === me.userId));
+        const periods = g.startAt ? g.periods : countPayments(new Date(), g.frequency, g.collectAt);
+        return { collectAt: g.collectAt, periods, nextDueAt: g.nextDueAt || null, rounds: [], pot: money(g.contribution * periods),
+            mySaved: me ? money(me.saved || 0) : 0, myMissed: me ? me.missed || 0 : 0, myLate: money(mine.reduce((a, p) => a + left(p), 0)),
+            myPaidOut: me && me.collectedAt ? me.paidOut : 0, myFee: me && me.collectedAt ? me.fee : 0 };
+    }
     function view(g, userId) {
-        const nameOf = id => (g.members.find(m => m.userId === id) || {}).name || 'Member';
+        const nameOf = id => (g.members.find(m => m.userId === id) || (g.exited || []).find(m => m.userId === id) || {}).name || 'Member';
         const me = g.members.find(m => m.userId === userId);
         return { id: String(g._id), name: g.name, status: g.status, contribution: g.contribution, frequency: g.frequency, size: g.size, order: g.order, rev: g.rev, refillDeposit: g.refillDeposit === true,
             pot: money(g.contribution * g.size), depositPerMember: g.deposit, graceDays: g.frequency === 'daily' ? Math.min(1, g.graceDays) : g.graceDays, feePercent: g.feePercent,
@@ -256,7 +337,7 @@ module.exports = function installEsusu(deps) {
             rounds: me ? g.rounds.map(r => ({ n: r.n, receiver: nameOf(r.recipientId), mine: r.recipientId === userId, dueAt: r.dueAt, status: r.status, paidOut: r.paidOut,
                 paidCount: r.payments.filter(p => left(p) <= 0).length, iPaid: r.payments.some(p => p.userId === userId && left(p) <= 0),
                 unpaid: r.status === 'paid' || r.dueAt <= new Date() ? r.payments.filter(p => left(p) > 0).map(p => nameOf(p.userId)) : [] })) : [],
-            myDeposit: me ? me.deposit : 0, iOwe: owedBy(g, userId) };
+            myDeposit: me ? me.deposit : 0, iOwe: owedBy(g, userId), kind: g.kind || 'turns', ...(g.kind === 'together' ? togetherView(g, me) : {}) };
     }
 
     // An account or wallet currency cannot change while the user is in a group or still owes one
@@ -304,7 +385,7 @@ module.exports = function installEsusu(deps) {
             const available = canUse(s, userId) && Boolean(w && (!w.currency || w.currency === CURRENCY));
             return res.json({ success: true, available, visible: available || groups.length > 0, currency: CURRENCY, custodianName: s.custodianName,
                 balance: w ? w.balance : 0, pinEnabled: Boolean(w && w.pinEnabled), minContribution: s.minContribution, maxContribution: s.maxContribution,
-                maxMembers: s.maxMembers, graceDays: s.graceDays, depositRounds: s.depositRounds, feePercent: s.feePercent, frequencies: FREQUENCIES, terms: 2,
+                maxMembers: s.maxMembers, graceDays: s.graceDays, depositRounds: s.depositRounds, feePercent: s.feePercent, togetherFeePercent: s.togetherFeePercent, frequencies: FREQUENCIES, terms: 3,
                 groups: groups.map(g => view(g, userId)) });
         } catch (err) { return handled(res, err, 'list'); }
     });
@@ -327,7 +408,15 @@ module.exports = function installEsusu(deps) {
             }
             if (!Number.isInteger(size) || size < 2 || size > s.maxMembers) return fail(res, 400, 'BAD_SIZE', 'A group can have 2 to ' + s.maxMembers + ' members.');
             if (!FREQUENCIES.includes(b.frequency)) return fail(res, 400, 'BAD_FREQUENCY', 'Choose daily, weekly or monthly.');
-            const deposit = money(contribution * s.depositRounds);
+            const together = b.kind === 'together';
+            let collectAt = null;
+            if (together) {
+                if (!(b.terms >= 3)) return fail(res, 409, 'UPDATE_APP', 'Please update XamePay to start this kind of group.');
+                collectAt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.collectOn)) ? new Date(b.collectOn + 'T09:00:00+01:00') : new Date(NaN); // 9:00 in Lagos
+                if (!(collectAt.getTime() <= Date.now() + 368 * DAY_MS)) return fail(res, 400, 'BAD_DATE', 'Choose a collection date within the next 12 months.');
+                if (countPayments(new Date(), b.frequency, collectAt) < 2) return fail(res, 400, 'BAD_DATE', 'Choose a later collection date, so there are at least 2 payments.');
+            }
+            const deposit = together ? 0 : money(contribution * s.depositRounds);
             if (Number(b.deposit) !== deposit) return fail(res, 409, 'TERMS_CHANGED', 'The rules have changed. Please review them and try again.');
             await checkPin(userId, b.pin);
             const myName = await displayName(userId);
@@ -335,8 +424,9 @@ module.exports = function installEsusu(deps) {
                 const now = new Date();
                 await takePlace(session, userId, deposit, name, s, now);
                 const [doc] = await Group.create([{ reference, inviteCode: newCode(), organiserId: userId, name, contribution, frequency: b.frequency, size,
-                    order: b.order === 'random' || (b.order === 'chosen' && b.terms === 2) ? b.order : 'joined', refillDeposit: b.terms === 2, deposit, graceDays: s.graceDays, feePercent: s.feePercent, held: deposit,
-                    members: [{ userId, name: myName, deposit, joinedAt: now }], nextActionAt: new Date(now.getTime() + 30 * DAY_MS), createdAt: now }], { session });
+                    order: !together && (b.order === 'random' || (b.order === 'chosen' && b.terms >= 2)) ? b.order : 'joined', refillDeposit: !together && b.terms >= 2, deposit, graceDays: s.graceDays,
+                    feePercent: together ? s.togetherFeePercent : s.feePercent, held: deposit, kind: together ? 'together' : 'turns', collectAt,
+                    members: [{ userId, name: myName, deposit, joinedAt: now }], nextActionAt: new Date(Math.min(now.getTime() + 30 * DAY_MS, collectAt ? collectAt.getTime() : Infinity)), createdAt: now }], { session });
                 return doc;
             });
             return res.json({ success: true, group: view(g, userId) });
@@ -347,6 +437,7 @@ module.exports = function installEsusu(deps) {
         const mine = await Group.find({ 'members.userId': userId, status: { $in: ['active', 'completed'] }, nextActionAt: { $ne: null } }).session(session).lean();
         const owing = mine.find(x => owedBy(x, userId) > 0);
         if (owing) throw appError(409, 'ESUSU_OWING', 'You still owe ' + naira(owedBy(owing, userId)) + ' to ' + owing.name + '. Add money to your wallet; you can join a new group once it is paid.');
+        if (!deposit) await Wallet.updateOne({ xameId: userId }, { $set: { updatedAt: now } }, { session }); // still queues two requests at once
         if (!(await moveWallet(session, userId, -deposit, 'Esusu security deposit · ' + name, now))) {
             throw appError(400, 'INSUFFICIENT_BALANCE', 'You need ' + naira(deposit) + ' in your wallet for the security deposit.');
         }
@@ -378,7 +469,7 @@ module.exports = function installEsusu(deps) {
             const found = await byCode(b.code).lean();
             if (!found) return fail(res, 404, 'NOT_FOUND', 'No open group has this code.');
             if (found.members.some(m => m.userId === userId)) return res.json({ success: true, duplicate: true, group: view(found, userId) });
-            if ((found.refillDeposit || found.order === 'chosen') && b.terms !== 2) return fail(res, 409, 'UPDATE_APP', 'Please update XamePay to join this group.');
+            if ((found.kind === 'together' && !(b.terms >= 3)) || ((found.refillDeposit || found.order === 'chosen') && !(b.terms >= 2))) return fail(res, 409, 'UPDATE_APP', 'Please update XamePay to join this group.');
             await checkPin(userId, b.pin);
             const myName = await displayName(userId);
             const g = await inTransaction(async session => {
@@ -429,6 +520,7 @@ module.exports = function installEsusu(deps) {
                     const me = x && x.members.find(m => m.userId === userId);
                     if (!me) throw appError(404, 'NOT_FOUND', 'Group not found.');
                     const organiser = x.organiserId === userId;
+                    if (action === 'leave' && x.kind === 'together' && x.status === 'active') return leaveTogether(session, x, me, now);
                     if (x.status !== 'forming') throw appError(409, 'GROUP_STARTED', 'This group has already started or closed.');
                     if (action === 'leave') {
                         if (organiser) throw appError(400, 'ORGANISER', 'As the organiser, you can cancel the group instead.');
@@ -439,6 +531,14 @@ module.exports = function installEsusu(deps) {
                     }
                     if (!organiser) throw appError(403, 'ORGANISER_ONLY', 'Only the organiser can do this.');
                     if (action === 'cancel') return cancelInside(session, x, now);
+                    if (x.kind === 'together') {
+                        if (x.members.length < 2) throw appError(400, 'NOT_FULL', 'At least 2 members must join before the group can start.');
+                        x.periods = countPayments(now, x.frequency, x.collectAt);
+                        if (x.periods < 2) throw appError(400, 'BAD_DATE', 'The collection date is now too close. Cancel this group and start one with a later date.');
+                        for (const m of x.members) { m.saved = 0; m.missed = 0; }
+                        x.status = 'active'; x.round = 0; x.startAt = now; x.nextActionAt = now;
+                        return save(session, x);
+                    }
                     if (x.members.length !== x.size) throw appError(400, 'NOT_FULL', 'The group can start when all ' + x.size + ' members have joined.');
                     if (x.order === 'random') for (let i = x.members.length - 1; i > 0; i--) {
                         const j = crypto.randomInt(i + 1); [x.members[i], x.members[j]] = [x.members[j], x.members[i]];
@@ -488,7 +588,7 @@ b.textContent=ok?'Copied':'Press and hold the code to copy it'}</script></body><
         if (!verifyAdminSecret(req, res)) return;
         try {
             const b = req.body || {}, set = {};
-            const limits = { minContribution: [1, 1e7], maxContribution: [1, 1e7], maxMembers: [2, 30], maxGroupsPerUser: [1, 50], graceDays: [0, 14], depositRounds: [0, 12], feePercent: [0, 10] };
+            const limits = { minContribution: [1, 1e7], maxContribution: [1, 1e7], maxMembers: [2, 30], maxGroupsPerUser: [1, 50], graceDays: [0, 14], depositRounds: [0, 12], feePercent: [0, 10], togetherFeePercent: [0, 10] };
             for (const k of Object.keys(limits)) {
                 if (b[k] === undefined) continue;
                 const n = Number(b[k]), whole = !/Contribution|Percent/.test(k);

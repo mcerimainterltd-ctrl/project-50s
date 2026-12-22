@@ -771,7 +771,9 @@
         <div class="field"><label class="label" for="es-maxGroupsPerUser">Groups a user can be in at once</label><input type="number" min="0" step="any" id="es-maxGroupsPerUser" class="input"></div>
         <div class="field"><label class="label" for="es-depositRounds">Security deposit (number of payments)</label><input type="number" min="0" step="any" id="es-depositRounds" class="input"></div>
         <div class="field"><label class="label" for="es-graceDays">Days allowed for late payment</label><input type="number" min="0" step="any" id="es-graceDays" class="input"></div>
-        <div class="field"><label class="label" for="es-feePercent">Your fee on each payout (%)</label><input type="number" min="0" step="any" id="es-feePercent" class="input"></div>
+        <div class="field"><label class="label" for="es-feePercent">Take turns: your fee on each payout (%)</label><input type="number" min="0" step="any" id="es-feePercent" class="input"></div>
+        <!-- XAMEPAY_ESUSU_TOGETHER_V1 -->
+        <div class="field"><label class="label" for="es-togetherFeePercent">Collect together: your fee on savings collected (%)</label><input type="number" min="0" step="any" id="es-togetherFeePercent" class="input"></div>
       </div>
       <div class="card">
         <div class="sl">ACCESS</div>
@@ -1123,7 +1125,7 @@ async function fdSave() {
   fdEl('msg').scrollIntoView({ block: 'center' });
 }
 // XAMEPAY_ESUSU_ADMIN_V1: Esusu settings. Existing groups keep the rules their members accepted.
-const ES_NUMBERS = ['minContribution', 'maxContribution', 'maxMembers', 'maxGroupsPerUser', 'depositRounds', 'graceDays', 'feePercent'];
+const ES_NUMBERS = ['minContribution', 'maxContribution', 'maxMembers', 'maxGroupsPerUser', 'depositRounds', 'graceDays', 'feePercent', 'togetherFeePercent'];
 const esEl = id => document.getElementById('es-' + id);
 let esWasEnabled = false;
 async function esCall(method, body) {

@@ -70,6 +70,26 @@ module.exports = function installNotices(deps) {
             return out;
         }
         const recent = d => d && now - new Date(d) < DAY_MS;
+        if (g.kind === 'together') { // XAMEPAY_ESUSU_TOGETHER_V1
+            if (g.status === 'completed') {
+                if (recent(g.collectedAt)) for (const m of g.members) add(m.userId, 'collected', 'Collection day!', m.paidOut > 0 ? naira(m.paidOut) + ' from ' + g.name + ' is in your wallet.' : g.name + ' has finished. You had no savings in it.');
+                return out;
+            }
+            if (recent(g.startAt)) for (const m of g.members) add(m.userId, 'started', g.name + ' has started', 'Your ' + naira(g.contribution) + ' payments will leave your wallet automatically. Everyone collects on ' + day(g.collectAt) + '.');
+            const next = g.nextDueAt && new Date(g.nextDueAt);
+            if (next && next > now && next - now <= DAY_MS) for (const m of g.members) add(m.userId, 'p' + (g.round + 1) + ':due', naira(g.contribution) + ' due ' + day(next), async () => {
+                const w = await Wallet.findOne({ xameId: m.userId }).select('balance').lean(), short = money(g.contribution - ((w && w.balance) || 0));
+                return short > 0 ? 'Your ' + g.name + ' payment is coming up and your wallet is ' + naira(short) + ' short. Please add money.' : 'Your ' + g.name + ' payment will leave your wallet automatically.';
+            });
+            for (const r of g.rounds) for (const p of r.payments.filter(x => left(x) > 0)) {
+                const wait = Math.min(g.graceDays, g.frequency === 'daily' ? 1 : g.graceDays) * DAY_MS, end = new Date(Math.min(new Date(r.dueAt).getTime() + wait, new Date(g.collectAt).getTime()));
+                if (r.status === 'open' && now - new Date(r.dueAt) > 10 * 60 * 1000) add(p.userId, 'p' + r.n + ':late', 'Payment not made', naira(left(p)) + ' for ' + g.name + ' could not be taken. Add money by ' + day(end) + ', or this payment is skipped and you collect less.');
+                if (r.status === 'closed' && recent(r.paidOutAt)) add(p.userId, 'p' + r.n + ':skipped', 'Payment skipped', 'Payment ' + r.n + ' for ' + g.name + ' was not made. Your savings so far are safe.');
+            }
+            const c = new Date(g.collectAt);
+            if (c > now && c - now <= DAY_MS) for (const m of g.members) add(m.userId, 'soon', 'Collection day is ' + day(c), 'Your ' + g.name + ' savings will be paid into your wallet.');
+            return out;
+        }
         for (const r of g.rounds) {
             const tag = 'r' + r.n, due = new Date(r.dueAt);
             if (r.status === 'paid') {
@@ -120,7 +140,7 @@ module.exports = function installNotices(deps) {
             }
         }
         if (Group) {
-            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: { $in: ['active', 'completed'] }, 'rounds.payments.paidAt': { $gte: since } }, { status: 'forming' }, { status: 'cancelled', cancelledAt: { $gte: since } }] };
+            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: { $in: ['active', 'completed'] }, 'rounds.payments.paidAt': { $gte: since } }, { status: 'forming' }, { status: 'cancelled', cancelledAt: { $gte: since } }, { status: 'active', startAt: { $gte: since } }, { status: 'completed', collectedAt: { $gte: since } }] };
             for await (const g of Group.find(q).lean().cursor()) sent += await deliver(groupItems(g, now));
         }
         return sent;
