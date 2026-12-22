@@ -17027,6 +17027,13 @@ app.get('/api/wallet/convert/quote', async (req, res) => {
     }
 });
 
+// XAMEPAY_NOTICES_V1: user notifications (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-notices')({ app, mongoose, Wallet, firebase: () => admin,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_NOTICES_V1 not loaded:', e.message); }
+
 // XAMEPAY_ESUSU_V1: contribution groups (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-esusu')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
