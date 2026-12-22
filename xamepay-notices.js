@@ -69,7 +69,14 @@ module.exports = function installNotices(deps) {
         for (const r of g.rounds) {
             const tag = 'r' + r.n, due = new Date(r.dueAt);
             if (r.status === 'paid') {
+                // XAMEPAY_ESUSU_TRUST_V1
+                r.payments.forEach((p, i) => {
+                    if (p.userId !== r.recipientId && left(p) <= 0 && recent(p.paidAt) && new Date(p.paidAt) > new Date(r.paidOutAt)) {
+                        add(r.recipientId, tag + ':in' + i, 'Late payment received', 'The missing ' + naira(money(p.amount - (p.fromDeposit || 0))) + ' from round ' + r.n + ' of ' + g.name + ' has now been paid to you.');
+                    }
+                });
                 if (!recent(r.paidOutAt)) continue;
+                for (const p of r.payments) if (p.fromDeposit > 0) add(p.userId, tag + ':used', 'Your security deposit was used', naira(p.fromDeposit) + ' covered your ' + g.name + ' payment.' + (g.refillDeposit && g.status === 'active' ? ' Add money to your wallet and your deposit will be refilled automatically.' : ''));
                 add(r.recipientId, tag + ':paid', 'It was your turn', naira(r.paidOut) + ' from ' + g.name + ' is in your wallet.');
                 for (const p of r.payments) if (left(p) > 0) add(p.userId, tag + ':owe', 'You still owe ' + naira(left(p)), 'Add money to your wallet and it will be paid to ' + g.name + ' automatically.');
                 continue;
@@ -109,7 +116,7 @@ module.exports = function installNotices(deps) {
             }
         }
         if (Group) {
-            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: 'forming' }] };
+            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: { $in: ['active', 'completed'] }, 'rounds.payments.paidAt': { $gte: since } }, { status: 'forming' }] };
             for await (const g of Group.find(q).lean().cursor()) sent += await deliver(groupItems(g, now));
         }
         return sent;

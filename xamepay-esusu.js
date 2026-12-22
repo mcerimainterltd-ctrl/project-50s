@@ -36,7 +36,8 @@ module.exports = function installEsusu(deps) {
         contribution: { type: Number, required: true, min: 1 },
         frequency:    { type: String, enum: FREQUENCIES, required: true },
         size:         { type: Number, required: true, min: 2 },
-        order:        { type: String, enum: ['joined', 'random'], default: 'joined' },
+        order:        { type: String, enum: ['joined', 'random', 'chosen'], default: 'joined' },
+        refillDeposit: { type: Boolean, default: false },         // XAMEPAY_ESUSU_TRUST_V1
         deposit:      { type: Number, required: true, min: 0 },   // security deposit per member
         graceDays:    { type: Number, required: true, min: 0 },
         feePercent:   { type: Number, required: true, min: 0 },
@@ -200,7 +201,16 @@ module.exports = function installEsusu(deps) {
                     g.held = money(g.held - m.deposit); m.deposit = 0;
                 }
             }
-            const debt = g.rounds.some(r => r.status === 'paid' && r.payments.some(p => left(p) > 0));
+            // XAMEPAY_ESUSU_TRUST_V1
+            const short = m => g.status === 'active' && g.refillDeposit === true ? money(g.deposit - m.deposit) : 0;
+            for (const m of g.members) {
+                const need = short(m);
+                if (need <= 0 || owedBy(g, m.userId) > 0) continue;
+                const now1 = g.rounds[g.round - 1];
+                if (now1.dueAt <= now && now1.recipientId !== m.userId && now1.payments.some(p => p.userId === m.userId && left(p) > 0)) continue;
+                if (await moveWallet(session, m.userId, -need, 'Esusu deposit refill · ' + g.name, now)) { m.deposit = money(m.deposit + need); g.held = money(g.held + need); }
+            }
+            const debt = g.members.some(m => short(m) > 0) || g.rounds.some(r => r.status === 'paid' && r.payments.some(p => left(p) > 0));
             const next = g.status === 'active' ? g.rounds[g.round - 1].dueAt : null;
             const retry = new Date(now.getTime() + HOUR_MS);
             g.nextActionAt = next && next <= now ? retry : (debt ? (next && next < retry ? next : retry) : next);
@@ -236,7 +246,7 @@ module.exports = function installEsusu(deps) {
     function view(g, userId) {
         const nameOf = id => (g.members.find(m => m.userId === id) || {}).name || 'Member';
         const me = g.members.find(m => m.userId === userId);
-        return { id: String(g._id), name: g.name, status: g.status, contribution: g.contribution, frequency: g.frequency, size: g.size, order: g.order,
+        return { id: String(g._id), name: g.name, status: g.status, contribution: g.contribution, frequency: g.frequency, size: g.size, order: g.order, rev: g.rev, refillDeposit: g.refillDeposit === true,
             pot: money(g.contribution * g.size), depositPerMember: g.deposit, graceDays: g.frequency === 'daily' ? Math.min(1, g.graceDays) : g.graceDays, feePercent: g.feePercent,
             organiser: nameOf(g.organiserId), isOrganiser: g.organiserId === userId, isMember: Boolean(me), joined: g.members.length,
             inviteCode: g.status === 'forming' && me ? g.inviteCode : '', round: g.round, startAt: g.startAt,
@@ -292,7 +302,7 @@ module.exports = function installEsusu(deps) {
             const available = canUse(s, userId) && Boolean(w && (!w.currency || w.currency === CURRENCY));
             return res.json({ success: true, available, visible: available || groups.length > 0, currency: CURRENCY, custodianName: s.custodianName,
                 balance: w ? w.balance : 0, pinEnabled: Boolean(w && w.pinEnabled), minContribution: s.minContribution, maxContribution: s.maxContribution,
-                maxMembers: s.maxMembers, graceDays: s.graceDays, depositRounds: s.depositRounds, feePercent: s.feePercent, frequencies: FREQUENCIES,
+                maxMembers: s.maxMembers, graceDays: s.graceDays, depositRounds: s.depositRounds, feePercent: s.feePercent, frequencies: FREQUENCIES, terms: 2,
                 groups: groups.map(g => view(g, userId)) });
         } catch (err) { return handled(res, err, 'list'); }
     });
@@ -323,7 +333,7 @@ module.exports = function installEsusu(deps) {
                 const now = new Date();
                 await takePlace(session, userId, deposit, name, s, now);
                 const [doc] = await Group.create([{ reference, inviteCode: newCode(), organiserId: userId, name, contribution, frequency: b.frequency, size,
-                    order: b.order === 'random' ? 'random' : 'joined', deposit, graceDays: s.graceDays, feePercent: s.feePercent, held: deposit,
+                    order: b.order === 'random' || (b.order === 'chosen' && b.terms === 2) ? b.order : 'joined', refillDeposit: b.terms === 2, deposit, graceDays: s.graceDays, feePercent: s.feePercent, held: deposit,
                     members: [{ userId, name: myName, deposit, joinedAt: now }], nextActionAt: new Date(now.getTime() + 30 * DAY_MS), createdAt: now }], { session });
                 return doc;
             });
@@ -332,6 +342,9 @@ module.exports = function installEsusu(deps) {
     });
     // Takes the security deposit first, so two requests at once queue on the wallet and cannot pass the group limit.
     async function takePlace(session, userId, deposit, name, s, now) {
+        const mine = await Group.find({ 'members.userId': userId, status: { $in: ['active', 'completed'] }, nextActionAt: { $ne: null } }).session(session).lean();
+        const owing = mine.find(x => owedBy(x, userId) > 0);
+        if (owing) throw appError(409, 'ESUSU_OWING', 'You still owe ' + naira(owedBy(owing, userId)) + ' to ' + owing.name + '. Add money to your wallet; you can join a new group once it is paid.');
         if (!(await moveWallet(session, userId, -deposit, 'Esusu security deposit · ' + name, now))) {
             throw appError(400, 'INSUFFICIENT_BALANCE', 'You need ' + naira(deposit) + ' in your wallet for the security deposit.');
         }
@@ -363,6 +376,7 @@ module.exports = function installEsusu(deps) {
             const found = await byCode(b.code).lean();
             if (!found) return fail(res, 404, 'NOT_FOUND', 'No open group has this code.');
             if (found.members.some(m => m.userId === userId)) return res.json({ success: true, duplicate: true, group: view(found, userId) });
+            if ((found.refillDeposit || found.order === 'chosen') && b.terms !== 2) return fail(res, 409, 'UPDATE_APP', 'Please update XamePay to join this group.');
             await checkPin(userId, b.pin);
             const myName = await displayName(userId);
             const g = await inTransaction(async session => {
@@ -376,6 +390,28 @@ module.exports = function installEsusu(deps) {
             });
             return res.json({ success: true, group: view(g, userId) });
         } catch (err) { return handled(res, err, 'join'); }
+    });
+
+    // turns: the current turn numbers in their new order, for example [2, 1, 3]
+    app.post('/api/wallet/esusu/arrange', async (req, res) => {
+        const b = req.body || {}, userId = String(b.userId || '').trim();
+        try {
+            if (!userId || !mongoose.isValidObjectId(b.id)) return fail(res, 400, 'BAD_REQUEST', 'Group not found.');
+            if (!(await requireWalletSessionOwner(req, res, userId))) return;
+            const g = await inTransaction(async session => {
+                const x = await load(session, String(b.id));
+                if (!x || !x.members.some(m => m.userId === userId)) throw appError(404, 'NOT_FOUND', 'Group not found.');
+                if (x.organiserId !== userId) throw appError(403, 'ORGANISER_ONLY', 'Only the organiser can do this.');
+                if (x.status !== 'forming') throw appError(409, 'GROUP_STARTED', 'This group has already started or closed.');
+                if (x.order !== 'chosen') throw appError(400, 'FIXED_ORDER', 'The turns in this group cannot be changed.');
+                if (b.rev !== x.rev) throw appError(409, 'GROUP_CHANGED', 'This group has just changed. Please check the turns again.');
+                const t = Array.isArray(b.turns) ? b.turns : [];
+                if (t.length !== x.members.length || !x.members.every((m, i) => t.includes(i + 1))) throw appError(400, 'BAD_TURNS', 'Every member needs one turn.');
+                x.members = t.map(n => x.members[n - 1]);
+                return save(session, x);
+            });
+            return res.json({ success: true, group: view(g, userId) });
+        } catch (err) { return handled(res, err, 'arrange'); }
     });
 
     // leave (member), cancel and start (organiser): only before the group starts
