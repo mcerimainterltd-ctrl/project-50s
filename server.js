@@ -9907,18 +9907,27 @@ app.post('/api/call-credits/topup', async (req, res) => {
         walletAuthAudit(req, 'credits-topup', userId); // XAMETEL_CREDITS_AUDIT_V1
     if (process.env.XAMETEL_CREDITS_ENFORCE === 'true') { let ok = false; try { ok = await requireWalletSessionOwner(req, res, userId); } catch (e) { return res.status(500).json({ success: false, message: 'Auth check failed' }); } if (!ok) return; } // XAMETEL_CREDITS_ENFORCE_V1
         if (!userId || !amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid request' });
-        // Deduct from wallet
-        const wallet = await Wallet.findOne({ xameId: userId });
-        if (!wallet || wallet.balance < amount) return res.status(400).json({ success: false, message: 'Insufficient wallet balance' });
-        wallet.balance -= amount;
-        wallet.transactions.push({ id: require('uuid').v4(), label: 'Call Credits Top-up', icon: '📞', amount: -amount, type: 'debit', ref: 'call-credits', ts: new Date() });
-        await wallet.save();
-        // Credit call credits
-        let credits = await CallCredits.findOne({ xameId: userId });
-        if (!credits) credits = new CallCredits({ xameId: userId });
-        credits.balance += amount;
-        credits.transactions.push({ id: require('uuid').v4(), type: 'topup', amount, label: `Topped up ${amount} ${credits.currency}`, ref: 'wallet', ts: new Date() });
-        await credits.save();
+        // WALLET_ATOMIC_V1: the wallet debit and the call credit happen together or not at all
+        const amt = Math.round(Number(amount) * 100) / 100;
+        if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ success: false, message: 'Invalid request' });
+        let credits = null;
+        const session = await mongoose.startSession();
+        try {
+            await session.withTransaction(async () => {
+                credits = null;
+                const debited = await Wallet.findOneAndUpdate({ xameId: String(userId), balance: { $gte: amt } },
+                    { $inc: { balance: -amt }, $set: { updatedAt: new Date() }, $push: { transactions: { $each: [{ id: require('uuid').v4(),
+                        label: 'Call Credits Top-up', icon: '📞', amount: -amt, type: 'debit', ref: 'call-credits', ts: new Date() }],
+                        $position: 0, $slice: 100 } } }, { new: true, session });
+                if (!debited) return;
+                const c = (await CallCredits.findOne({ xameId: String(userId) }).session(session)) || new CallCredits({ xameId: String(userId) });
+                c.balance += amt;
+                c.transactions.push({ id: require('uuid').v4(), type: 'topup', amount: amt, label: `Topped up ${amt} ${c.currency}`, ref: 'wallet', ts: new Date() });
+                await c.save({ session });
+                credits = c;
+            });
+        } finally { await session.endSession(); }
+        if (!credits) return res.status(400).json({ success: false, message: 'Insufficient wallet balance' });
         res.json({ success: true, balance: credits.balance });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
@@ -14227,20 +14236,21 @@ async function creditWalletOnce(provider, transactionId, userId, amount, descrip
 }
 
 async function creditWallet(xameId, amount, label, icon, ref, extra = {}) {
-    const wallet = await getWallet(xameId);
-    wallet.balance = Math.round((wallet.balance + amount) * 100) / 100;
-    wallet.transactions.unshift({
-        id: Date.now().toString(), label, icon: icon||'💳', amount, type: 'credit',
-        status: 'Completed', ref: ref||'', ts: new Date(),
-        senderName:    extra.senderName    || '',
-        bankName:      extra.bankName      || '',
-        accountNumber: extra.accountNumber || '',
-        recipientName: extra.recipientName || '',
-        source:        extra.source        || '',
-    });
-    if (wallet.transactions.length > 100) wallet.transactions = wallet.transactions.slice(0, 100);
-    wallet.updatedAt = new Date();
-    await wallet.save();
+    // WALLET_ATOMIC_V1: one database step
+    const amt = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(amt)) throw new Error('Invalid amount');
+    await getWallet(xameId);
+    const wallet = await Wallet.findOneAndUpdate({ xameId }, { $inc: { balance: amt }, $set: { updatedAt: new Date() },
+        $push: { transactions: { $each: [{
+            id: Date.now().toString(), label, icon: icon||'💳', amount: amt, type: 'credit',
+            status: 'Completed', ref: ref||'', ts: new Date(),
+            senderName:    extra.senderName    || '',
+            bankName:      extra.bankName      || '',
+            accountNumber: extra.accountNumber || '',
+            recipientName: extra.recipientName || '',
+            source:        extra.source        || '',
+        }], $position: 0, $slice: 100 } } }, { new: true });
+    if (!wallet) throw new Error('Wallet not found');
     return wallet;
 }
 
@@ -16811,12 +16821,11 @@ async function awardCoins(userId, coins, type, description) {
 }
 
 async function debitWallet(xameId, amount, label, icon, ref, extra = {}) {
-    const wallet = await getWallet(xameId);
-    if (wallet.balance < amount) throw new Error('Insufficient balance');
-    wallet.balance = Math.round((wallet.balance - amount) * 100) / 100;
-    wallet.transactions.unshift({
-        id: Date.now().toString(), label, icon: icon||'💸', amount,
-        principal: extra.principal, fee: extra.fee, cashback: extra.cashback,
+    // WALLET_ATOMIC_V1: one database step, only while the balance is still high enough
+    const amt = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(amt)) throw new Error('Invalid amount');
+    const item = {
+        id: Date.now().toString(), label, icon: icon||'💸', amount: amt,
         type: 'debit', status: 'Completed', ref: ref||'', ts: new Date(),
         senderName:        extra.senderName        || '',
         senderBankName:    extra.senderBankName    || '',
@@ -16824,10 +16833,11 @@ async function debitWallet(xameId, amount, label, icon, ref, extra = {}) {
         recipientName:     extra.recipientName     || '',
         bankName:          extra.bankName          || '',
         accountNumber:     extra.accountNumber     || '',
-    });
-    if (wallet.transactions.length > 100) wallet.transactions = wallet.transactions.slice(0, 100);
-    wallet.updatedAt = new Date();
-    await wallet.save();
+    };
+    for (const k of ['principal', 'fee', 'cashback']) if (extra[k] !== undefined) item[k] = extra[k];
+    const wallet = await Wallet.findOneAndUpdate({ xameId, balance: { $gte: amt } }, { $inc: { balance: -amt },
+        $set: { updatedAt: new Date() }, $push: { transactions: { $each: [item], $position: 0, $slice: 100 } } }, { new: true });
+    if (!wallet) throw new Error('Insufficient balance');
     return wallet;
 }
 
@@ -20873,24 +20883,22 @@ app.post('/api/admin/wallet-credit', async (req, res) => {
     const { userId, amount, label, ref, type } = req.body;
     if (!userId || !amount) return res.json({ success: false, message: 'userId and amount required' });
     try {
-        let wallet = await Wallet.findOne({ xameId: userId });
-        if (!wallet) return res.json({ success: false, message: 'Wallet not found' });
+        // WALLET_ATOMIC_V1: one database step
+        const amt = Math.round(Number(amount) * 100) / 100;
+        if (!Number.isFinite(amt)) return res.json({ success: false, message: 'Invalid amount' });
+        if (!(await Wallet.exists({ xameId: String(userId) }))) return res.json({ success: false, message: 'Wallet not found' });
         const isCredit = type !== 'debit';
-        if (!isCredit && wallet.balance < amount)
-            return res.json({ success: false, message: 'Insufficient balance' });
-        wallet.balance = isCredit
-            ? (wallet.balance || 0) + amount
-            : (wallet.balance || 0) - amount;
-        wallet.transactions = wallet.transactions || [];
-        wallet.transactions.unshift({
-            type:   isCredit ? 'credit' : 'debit',
-            amount,
-            label:  label || (isCredit ? 'Admin Credit' : 'Admin Debit'),
-            icon:   isCredit ? '🏦' : '💸',
-            ref:    ref || 'admin-' + Date.now(),
-            ts:     new Date(),
-        });
-        await wallet.save();
+        const wallet = await Wallet.findOneAndUpdate(
+            isCredit ? { xameId: String(userId) } : { xameId: String(userId), balance: { $gte: amt } },
+            { $inc: { balance: isCredit ? amt : -amt }, $set: { updatedAt: new Date() }, $push: { transactions: { $each: [{
+                type:   isCredit ? 'credit' : 'debit',
+                amount: amt,
+                label:  label || (isCredit ? 'Admin Credit' : 'Admin Debit'),
+                icon:   isCredit ? '🏦' : '💸',
+                ref:    ref || 'admin-' + Date.now(),
+                ts:     new Date(),
+            }], $position: 0, $slice: 100 } } }, { new: true });
+        if (!wallet) return res.json({ success: false, message: 'Insufficient balance' });
         res.json({ success: true, balance: wallet.balance });
     } catch(err) { res.json({ success: false, message: err.message }); }
 });
