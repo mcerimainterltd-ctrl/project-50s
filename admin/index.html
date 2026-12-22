@@ -257,6 +257,7 @@
     <button class="tab" onclick="switchTab('xamelive',this)" id="xamelive-tab">🔴 XameLive</button>
     <button class="tab" onclick="switchTab('fixeddeposit',this)" id="fixeddeposit-tab">🏦 Fixed Deposit</button>
     <button class="tab" onclick="switchTab('esusu',this)" id="esusu-tab">🤝 Contribution Groups</button>
+    <button class="tab" onclick="switchTab('settlement',this)" id="settlement-tab">🏛️ Settlement</button>
   </div>
 
   <!-- USERS TAB -->
@@ -781,6 +782,47 @@
       </div>
     </div>
   </div>
+  <!-- XAMEPAY_SETTLEMENT_ADMIN_V1 -->
+  <div id="tab-settlement" class="content hidden">
+    <div class="card">
+      <div class="sl">XAMEPAGE SETTLEMENT ACCOUNTS</div>
+      <div class="field"><label class="label" for="st-secret">Admin secret</label>
+        <input type="password" id="st-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')stLoad()"></div>
+      <button class="btn btn-primary" onclick="stLoad()">Load</button>
+      <div id="st-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="st-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card"><div class="sl">OVERVIEW</div><div id="st-main" style="font-size:14px;line-height:1.8"></div><div id="st-warnings" style="font-size:13px;line-height:1.7;color:#FBBF24"></div></div>
+      <div class="card">
+        <div class="sl">ESUSU</div>
+        <div id="st-esusu-info" style="font-size:14px;line-height:1.8;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="st-esusuAccountId">Settlement account (XameID)</label><input inputmode="numeric" class="input mono" id="st-esusuAccountId"></div>
+        <div class="field"><label class="label" for="st-esusuKeep">Amount to keep in it (NGN)</label><input type="number" min="0" step="any" class="input" id="st-esusuKeep"></div>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="st-esusuMove"> Move the rest to the main XamePage account daily</label>
+      </div>
+      <div class="card">
+        <div class="sl">FIXED DEPOSIT</div>
+        <div id="st-fixedDeposit-info" style="font-size:14px;line-height:1.8;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="st-fixedDepositAccountId">Settlement account (XameID)</label><input inputmode="numeric" class="input mono" id="st-fixedDepositAccountId"></div>
+        <div class="field"><label class="label" for="st-partnerRatePercent">Yearly rate the partner pays you (%)</label><input type="number" min="0" step="any" class="input" id="st-partnerRatePercent"></div>
+        <div class="field"><label class="label" for="st-fixedDepositKeep">Amount to keep in it (NGN)</label><input type="number" min="0" step="any" class="input" id="st-fixedDepositKeep"></div>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="st-fixedDepositMove"> Move the rest to the main XamePage account daily</label>
+      </div>
+      <div class="card">
+        <div class="sl">INVESTORS</div>
+        <div id="st-investors-info" style="font-size:14px;line-height:1.8;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="st-investorsAccountId">Settlement account (XameID)</label><input inputmode="numeric" class="input mono" id="st-investorsAccountId"></div>
+        <div class="field"><label class="label" for="st-investorsFeePercent">Your agreed fee (%), saved for when this section is built</label><input type="number" min="0" step="any" class="input" id="st-investorsFeePercent"></div>
+        <div class="field"><label class="label" for="st-investorsKeep">Amount to keep in it (NGN)</label><input type="number" min="0" step="any" class="input" id="st-investorsKeep"></div>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="st-investorsMove"> Move the rest to the main XamePage account daily</label>
+      </div>
+      <div class="card">
+        <div class="sl">WARNINGS</div>
+        <div class="field"><label class="label" for="st-alertUserId">Send low-balance warnings to (XameID)</label><input inputmode="numeric" class="input mono" id="st-alertUserId"></div>
+        <button class="btn btn-primary btn-full" id="st-save" onclick="stSave()">Save</button>
+      </div>
+    </div>
+  </div>
   <div id="tab-log" class="content hidden">
     <div class="card">
       <div class="sl">ACTION LOG</div>
@@ -867,7 +909,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1055,7 +1097,7 @@ async function fdFunds() {
     line('Fixed deposits: ' + fdNaira(r.owed.deposits) + ', interest ' + fdNaira(r.owed.interest));
     line('Esusu groups: ' + fdNaira(r.owed.esusu));
     line('Transfers in progress (' + r.owed.transferCount + '): ' + fdNaira(r.owed.transfersInProgress));
-    line('Company wallet, not counted above: ' + fdNaira(r.platformProfit), 'margin-top:8px;color:#9CA3AF');
+    line('Company accounts, not counted above: ' + fdNaira(r.platformProfit), 'margin-top:8px;color:#9CA3AF');
     if (r.belowZero < 0) line('Wallets below zero: ' + fdNaira(r.belowZero), 'color:#FBBF24');
     r.otherCurrencies.forEach(function (o) { line('Also owed: ' + o.currency + ' ' + o.owed.toLocaleString() + ' (' + o.users + ' users), not compared', 'color:#FBBF24'); });
   } catch (e) { box.textContent = 'Check failed: ' + e.message; }
@@ -1122,6 +1164,58 @@ async function esSave() {
   esEl('save').disabled = false;
   if (r && await esLoad()) esEl('msg').textContent = 'Saved. ' + esEl('msg').textContent.replace('Loaded. ', '');
   esEl('msg').scrollIntoView({ block: 'center' });
+}
+// XAMEPAY_SETTLEMENT_ADMIN_V1: XamePage margin accounts
+const ST_PRODUCTS = ['esusu', 'fixedDeposit', 'investors'];
+const ST_VALUES = ST_PRODUCTS.map(function (p) { return p + 'AccountId'; }).concat(ST_PRODUCTS.map(function (p) { return p + 'Keep'; }), ['alertUserId', 'partnerRatePercent', 'investorsFeePercent']);
+const stEl = id => document.getElementById('st-' + id);
+let stSaved = {};
+async function stCall(method, body) {
+  const secret = stEl('secret').value.trim();
+  if (!secret) { stEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/settlement', { method: method, headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { stEl('msg').textContent = r.message || 'Request failed.'; return null; }
+    return r;
+  } catch (e) { stEl('msg').textContent = 'Request failed: ' + e.message; return null; }
+}
+function stLines(id, lines) {
+  stEl(id).textContent = '';
+  lines.forEach(function (t) { const d = document.createElement('div'); d.textContent = t; stEl(id).appendChild(d); });
+}
+function stShow(r) {
+  const s = stSaved = r.settings, f = r.fixedDeposit;
+  ST_VALUES.forEach(function (k) { stEl(k).value = s[k]; });
+  const who = function (p) { const a = r.accounts[p]; return a.id ? [(a.name || 'No name') + ' (' + a.id + ')', 'Balance: ' + fdNaira(a.balance)] : ['No account yet.']; };
+  const moved = function (p) { return 'Moved to the main account so far: ' + fdNaira(r.moved[p] || 0); };
+  ST_PRODUCTS.forEach(function (p) { stEl(p + 'Move').checked = s[p + 'Move']; });
+  stLines('main', ['Main XamePage account: ' + who('main')[0], 'Balance: ' + fdNaira(r.accounts.main.balance)]);
+  stLines('esusu-info', who('esusu').concat(['Your fee: ' + r.esusuFeePercent + '% (change it in Contribution Groups)', 'Earned: ' + fdNaira(r.esusu.earned) + ' (payouts with a fee: ' + r.esusu.turns + ')', moved('esusu')]));
+  stLines('fixedDeposit-info', who('fixedDeposit').concat(['Open deposits: ' + f.open + ', ' + fdNaira(f.principal), 'The partner should pay you: ' + fdNaira(f.partnerIncome), 'You will pay users: ' + fdNaira(f.interest),
+    'Expected margin: ' + fdNaira(f.margin), 'Interest due within 30 days: ' + fdNaira(f.due30), 'Interest paid from this account: ' + fdNaira(f.interestPaid), moved('fixedDeposit')]));
+  stLines('investors-info', who('investors').concat(['This section is not built yet.']));
+  stLines('warnings', r.warnings);
+  stEl('body').classList.remove('hidden'); stEl('body').style.display = 'flex';
+}
+async function stLoad() {
+  stEl('msg').textContent = 'Loading...';
+  const r = await stCall('GET');
+  if (r) { stShow(r); stEl('msg').textContent = 'Loaded.'; }
+}
+async function stSave() {
+  const body = {}, changed = [];
+  ST_VALUES.forEach(function (k) { body[k] = stEl(k).value.trim(); });
+  ST_PRODUCTS.forEach(function (p) {
+    body[p + 'Move'] = stEl(p + 'Move').checked;
+    if (body[p + 'AccountId'] !== (stSaved[p + 'AccountId'] || '')) changed.push(p);
+  });
+  if (!confirm(changed.length ? 'You are changing where XamePage earnings go. Check each name after saving. Continue?' : 'Save these settings?')) return;
+  stEl('save').disabled = true;
+  const r = await stCall('POST', body);
+  stEl('save').disabled = false;
+  if (r) { stShow(r); stEl('msg').textContent = 'Saved. Check that each account shows the right name.'; }
+  stEl('msg').scrollIntoView({ block: 'center' });
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');

@@ -42,11 +42,12 @@ module.exports = function installFundsCheck(deps) {
             catch (e) { return { name, ok: false, error: e.message }; }
         }));
         const Deposit = mongoose.models.XamePayFixedDeposit;
+        const own = [platformWalletId, ...(app.locals.xamepaySettlement ? await app.locals.xamepaySettlement.ids() : [])]; // XAMEPAY_SETTLEMENT_V1
         const cur = { $toUpper: { $cond: [{ $in: [{ $ifNull: ['$currency', ''] }, ['']] }, 'NGN', '$currency'] } };
         const [wallets, platform, deposits, moving] = await Promise.all([
-            Wallet.aggregate([{ $match: { xameId: { $ne: platformWalletId } } }, { $group: { _id: cur, users: { $sum: { $cond: [{ $gt: ['$balance', 0] }, 1, 0] } },
+            Wallet.aggregate([{ $match: { xameId: { $nin: own } } }, { $group: { _id: cur, users: { $sum: { $cond: [{ $gt: ['$balance', 0] }, 1, 0] } },
                 owed: { $sum: { $cond: [{ $gt: ['$balance', 0] }, '$balance', 0] } }, below: { $sum: { $cond: [{ $lt: ['$balance', 0] }, '$balance', 0] } } } }]),
-            Wallet.findOne({ xameId: platformWalletId }).select('balance').lean(),
+            Wallet.find({ xameId: { $in: own } }).select('balance').lean(),
             Deposit ? Deposit.aggregate([{ $match: { status: { $in: ['active', 'held'] } } }, { $group: { _id: null, principal: { $sum: '$principal' }, interest: { $sum: '$interest' } } }]) : [],
             WalletTransferLedger.aggregate([{ $match: { status: { $in: ['reserved', 'submitted', 'unknown'] }, currency: 'NGN' } }, { $group: { _id: null, total: { $sum: '$totalDebit' }, count: { $sum: 1 } } }])
         ]);
@@ -61,7 +62,7 @@ module.exports = function installFundsCheck(deps) {
         return { checkedAt: new Date(), providers: held, have, owe, difference: round(have - owe),
             status: have >= owe ? 'covered' : (complete ? 'short' : 'incomplete'),
             owed: { wallets: round(ngn.owed), walletUsers: ngn.users, deposits: round(d.principal), interest: round(d.interest), esusu, transfersInProgress: round(m.total), transferCount: m.count },
-            belowZero: round(ngn.below), platformProfit: round(platform && platform.balance),
+            belowZero: round(ngn.below), platformProfit: round(platform.reduce((a, w) => a + (w.balance || 0), 0)),
             otherCurrencies: wallets.filter(w => w._id !== 'NGN' && w.owed > 0).map(w => ({ currency: w._id, owed: round(w.owed), users: w.users })) };
     }
 

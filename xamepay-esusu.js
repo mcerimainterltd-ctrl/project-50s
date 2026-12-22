@@ -188,7 +188,8 @@ module.exports = function installEsusu(deps) {
                 }
                 await creditOrStop(session, r.recipientId, net, 'Esusu payout · ' + tag(r), now);
                 if (fee > 0) {
-                    await creditOrStop(session, platformWalletId, fee, 'Esusu fee', now);
+                    const settle = app.locals.xamepaySettlement; // XAMEPAY_SETTLEMENT_V1
+                    await creditOrStop(session, settle ? await settle.account('esusu', session) : platformWalletId, fee, 'Esusu fee · ' + tag(r), now);
                     await PlatformRevenue.create([{ userId: r.recipientId, txRef: 'esusu-' + g._id + '-' + r.n, type: 'esusu_fee', amount: pot,
                         flwFee: 0, userFee: fee, ourMargin: fee, currency: CURRENCY }], { session });
                 }

@@ -146,6 +146,7 @@ module.exports = function installNotices(deps) {
         return { saved: true };
     });
 
+    app.locals.xamepayNotify = deliver; // XAMEPAY_SETTLEMENT_V1
     console.log('XAMEPAY_NOTICES_V1 ready');
     return { runOnce };
 };

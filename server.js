@@ -17034,6 +17034,14 @@ try {
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_NOTICES_V1 not loaded:', e.message); }
 
+// XAMEPAY_SETTLEMENT_V1: XamePage margin accounts (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-settlement')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_SETTLEMENT_V1 not loaded:', e.message); }
+
 // XAMEPAY_ESUSU_V1: contribution groups (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-esusu')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
