@@ -17017,6 +17017,15 @@ app.get('/api/wallet/convert/quote', async (req, res) => {
     }
 });
 
+// XAMEPAY_FIXED_DEPOSIT_V1: fixed deposits (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-fixed-deposit')({ app, mongoose, Wallet,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        convertCheckPin: (...a) => convertCheckPin(...a),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_FIXED_DEPOSIT_V1 not loaded:', e.message); }
+
 // XAMEPAY_CONVERT_CONFIRM_V1: whole-wallet currency conversion, off until three settings are present:
 // XAMEPAY_CONVERSION_ENABLED=true, FX_MARGIN_PERCENT (set explicitly, 0 allowed), XAMEPAY_QUOTE_SECRET (24+ chars).
 const walletConversionLedgerSchema = new mongoose.Schema({
