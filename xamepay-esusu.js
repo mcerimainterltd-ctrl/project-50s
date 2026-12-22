@@ -50,6 +50,7 @@ module.exports = function installEsusu(deps) {
         startAt:      { type: Date, default: null },
         nextActionAt: { type: Date, default: null },
         createdAt:    { type: Date, default: Date.now },
+        cancelledAt:  { type: Date, default: null },              // XAMEPAY_CANCELLED_GROUPS_V1
         rev:          { type: Number, default: 0 }
     }, { versionKey: false });
     groupSchema.index({ organiserId: 1, reference: 1 }, { unique: true, name: 'esusu_organiser_reference_unique' });
@@ -108,7 +109,7 @@ module.exports = function installEsusu(deps) {
     }
     async function save(session, g) {
         const r = await Group.updateOne({ _id: g._id, rev: g.rev }, { $set: { status: g.status, members: g.members, rounds: g.rounds, round: g.round,
-            held: money(g.held), startAt: g.startAt, nextActionAt: g.nextActionAt }, $inc: { rev: 1 } }, { session });
+            held: money(g.held), startAt: g.startAt, nextActionAt: g.nextActionAt, cancelledAt: g.cancelledAt || null }, $inc: { rev: 1 } }, { session });
         if (r.matchedCount !== 1) throw appError(409, 'GROUP_CHANGED', 'This group has just changed. Please refresh.');
         g.rev++;
         return g;
@@ -223,7 +224,7 @@ module.exports = function installEsusu(deps) {
             await creditOrStop(session, m.userId, m.deposit, 'Esusu deposit returned · ' + g.name, now);
             g.held = money(g.held - m.deposit); m.deposit = 0;
         }
-        g.status = 'cancelled'; g.nextActionAt = null;
+        g.status = 'cancelled'; g.nextActionAt = null; g.cancelledAt = now;
         return save(session, g);
     }
 
@@ -299,7 +300,7 @@ module.exports = function installEsusu(deps) {
             if (!userId) return fail(res, 400, 'BAD_REQUEST', 'Missing user.');
             if (!(await requireWalletSessionOwner(req, res, userId))) return;
             const [s, w, groups] = await Promise.all([getSettings(), Wallet.findOne({ xameId: userId }).select('balance currency pinEnabled').lean(),
-                Group.find({ 'members.userId': userId }).sort({ createdAt: -1 }).limit(50).lean()]);
+                Group.find({ 'members.userId': userId, $or: [{ status: { $ne: 'cancelled' } }, { cancelledAt: { $gte: new Date(Date.now() - DAY_MS) } }] }).sort({ createdAt: -1 }).limit(50).lean()]);
             const available = canUse(s, userId) && Boolean(w && (!w.currency || w.currency === CURRENCY));
             return res.json({ success: true, available, visible: available || groups.length > 0, currency: CURRENCY, custodianName: s.custodianName,
                 balance: w ? w.balance : 0, pinEnabled: Boolean(w && w.pinEnabled), minContribution: s.minContribution, maxContribution: s.maxContribution,

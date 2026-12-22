@@ -61,6 +61,10 @@ module.exports = function installNotices(deps) {
     function groupItems(g, now) {
         const out = [], add = (userId, tag, title, body) => out.push({ userId, key: 'es:' + g._id + ':' + tag + ':' + userId, title, body });
         const left = p => money(p.amount - p.paid);
+        if (g.status === 'cancelled') { // XAMEPAY_CANCELLED_GROUPS_V1
+            for (const m of g.members) add(m.userId, 'cancelled', 'Group cancelled', g.name + ' was cancelled.' + (g.deposit > 0 ? ' Your ' + naira(g.deposit) + ' security deposit is back in your wallet.' : ''));
+            return out;
+        }
         if (g.status === 'forming') {
             if (g.members.length === g.size) add(g.organiserId, 'full', 'Your group is ready', 'All ' + g.size + ' members have joined ' + g.name + '. Open it to start.');
             return out;
@@ -116,7 +120,7 @@ module.exports = function installNotices(deps) {
             }
         }
         if (Group) {
-            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: { $in: ['active', 'completed'] }, 'rounds.payments.paidAt': { $gte: since } }, { status: 'forming' }] };
+            const q = { $or: [{ status: 'active', nextActionAt: { $lte: new Date(now.getTime() + DAY_MS) } }, { status: { $in: ['active', 'completed'] }, 'rounds.paidOutAt': { $gte: since } }, { status: { $in: ['active', 'completed'] }, 'rounds.payments.paidAt': { $gte: since } }, { status: 'forming' }, { status: 'cancelled', cancelledAt: { $gte: since } }] };
             for await (const g of Group.find(q).lean().cursor()) sent += await deliver(groupItems(g, now));
         }
         return sent;
