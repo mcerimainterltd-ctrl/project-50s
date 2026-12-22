@@ -722,6 +722,12 @@
       <div id="fd-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
     </div>
     <div id="fd-body" class="hidden" style="flex-direction:column;gap:16px">
+      <!-- XAMEPAY_FUNDS_CHECK_V1 -->
+      <div class="card">
+        <div class="sl">MONEY CHECK: PROVIDERS AGAINST USERS</div>
+        <button class="btn btn-primary" id="fd-funds-btn" onclick="fdFunds()">Check now</button>
+        <div id="fd-funds" role="status" style="margin-top:12px;font-size:14px;line-height:1.8"></div>
+      </div>
       <div class="card">
         <div class="sl">TOTALS</div>
         <div id="fd-totals" style="font-size:14px;line-height:1.8"></div>
@@ -996,6 +1002,32 @@ async function fdLoad() {
   fdEl('body').classList.remove('hidden'); fdEl('body').style.display = 'flex';
   fdEl('msg').textContent = 'Loaded. Fixed Deposit is ' + (r.settings.enabled ? 'ON for all users.' : 'on for test accounts only.');
   return true;
+}
+// XAMEPAY_FUNDS_CHECK_V1: report only
+async function fdFunds() {
+  const box = fdEl('funds'), btn = fdEl('funds-btn');
+  const line = function (t, c) { const d = document.createElement('div'); d.textContent = t; if (c) d.style.cssText = c; box.appendChild(d); };
+  box.textContent = 'Checking...'; btn.disabled = true;
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/funds-check', { headers: { 'x-admin-secret': fdEl('secret').value.trim() } });
+    const r = await res.json();
+    box.textContent = '';
+    if (!r.success) { line(r.message || 'Check failed.', 'color:#EF4444'); return; }
+    const big = 'font-weight:700;margin-bottom:8px;color:';
+    if (r.status === 'covered') line('Covered. ' + fdNaira(r.difference) + ' more than users are owed.', big + '#10B981');
+    if (r.status === 'short') line('SHORT by ' + fdNaira(-r.difference), big + '#EF4444');
+    if (r.status === 'incomplete') line('Not confirmed. A provider below could not be read.', big + '#FBBF24');
+    line('Money you have: ' + fdNaira(r.have), 'font-weight:600');
+    r.providers.forEach(function (p) { line(p.name + ': ' + (p.ok ? fdNaira(p.available) + (p.ledger != null && p.ledger !== p.available ? ' (ledger ' + fdNaira(p.ledger) + ')' : '') : p.error), p.ok ? '' : 'color:#FBBF24'); });
+    line('Money you owe: ' + fdNaira(r.owe), 'font-weight:600;margin-top:8px');
+    line('User wallets (' + r.owed.walletUsers + '): ' + fdNaira(r.owed.wallets));
+    line('Fixed deposits: ' + fdNaira(r.owed.deposits) + ', interest ' + fdNaira(r.owed.interest));
+    line('Transfers in progress (' + r.owed.transferCount + '): ' + fdNaira(r.owed.transfersInProgress));
+    line('Company wallet, not counted above: ' + fdNaira(r.platformProfit), 'margin-top:8px;color:#9CA3AF');
+    if (r.belowZero < 0) line('Wallets below zero: ' + fdNaira(r.belowZero), 'color:#FBBF24');
+    r.otherCurrencies.forEach(function (o) { line('Also owed: ' + o.currency + ' ' + o.owed.toLocaleString() + ' (' + o.users + ' users), not compared', 'color:#FBBF24'); });
+  } catch (e) { box.textContent = 'Check failed: ' + e.message; }
+  finally { btn.disabled = false; }
 }
 async function fdSave() {
   const products = Array.from(document.querySelectorAll('#fd-products .fd-row')).map(function (row) {

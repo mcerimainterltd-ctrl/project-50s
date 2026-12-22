@@ -17027,6 +17027,14 @@ app.get('/api/wallet/convert/quote', async (req, res) => {
     }
 });
 
+// XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), monnifyToken: () => getMonnifyToken(),
+        flwKey: () => process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || FLW_SECRET,
+        squadKey: () => process.env.SQUAD_SECRET_KEY || '' });
+} catch (e) { console.error('XAMEPAY_FUNDS_CHECK_V1 not loaded:', e.message); }
+
 // XAMEPAY_FIXED_DEPOSIT_V1: fixed deposits (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-fixed-deposit')({ app, mongoose, Wallet,
