@@ -419,6 +419,25 @@ module.exports = function installEsusu(deps) {
         });
     }
 
+    // XAMEPAY_INVITE_PAGE_V1: public page with a Copy button. No lookup, so it reveals nothing about the group.
+    app.get('/group/:code', (req, res, next) => {
+        const code = String(req.params.code || '').toUpperCase();
+        if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return next();
+        res.set('Cache-Control', 'no-store').type('html').send(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>XamePay group invite</title><meta property="og:title" content="XamePay group invite"><meta property="og:description" content="Tap to copy the invite code">
+<style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#04231B;color:#fff;font-family:system-ui,sans-serif}
+main{width:100%;max-width:400px;background:#0A3327;border-radius:18px;padding:28px;text-align:center}h1{font-size:20px;margin:0 0 6px}p{color:#8FB5A5;margin:0 0 18px;line-height:1.5}
+#code{color:#E6C978;font-size:34px;font-weight:800;letter-spacing:5px;margin:18px 0;user-select:all;overflow-wrap:anywhere}
+button{width:100%;padding:15px;border:0;border-radius:12px;background:#E6C978;color:#000;font-size:17px;font-weight:700}ol{text-align:left;color:#cfe3da;line-height:1.7;padding-left:20px;margin:22px 0 0}</style></head>
+<body><main><h1>You're invited to a group</h1><p>XamePay Contribution Groups (Esusu)</p><div id="code">${code}</div>
+<button id="copy">Copy code</button>
+<ol><li>Copy the code</li><li>Open XamePay</li><li>Tap Contribution Groups (Esusu), then Join with a code</li><li>Paste the code and read the rules before you join</li></ol></main>
+<script>document.getElementById('copy').onclick=async function(){var b=this,t=document.getElementById('code'),ok=false;
+try{await navigator.clipboard.writeText(t.textContent);ok=true}catch(e){var r=document.createRange();r.selectNodeContents(t);var s=getSelection();s.removeAllRanges();s.addRange(r);try{ok=document.execCommand('copy')}catch(x){}}
+b.textContent=ok?'Copied':'Press and hold the code to copy it'}</script></body></html>`);
+    });
+
     // Admin: settings and totals
     app.get('/api/admin/xamepay/esusu', async (req, res) => {
         if (!verifyAdminSecret(req, res)) return;
