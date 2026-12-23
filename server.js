@@ -17051,6 +17051,13 @@ try {
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_ESUSU_V1 not loaded:', e.message); }
 
+// XAMEPAY_INVESTORS_V1: investor opportunities, takes no money (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-investors')({ app, mongoose,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a) });
+} catch (e) { console.error('XAMEPAY_INVESTORS_V1 not loaded:', e.message); }
+
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,

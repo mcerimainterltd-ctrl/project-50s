@@ -258,6 +258,7 @@
     <button class="tab" onclick="switchTab('fixeddeposit',this)" id="fixeddeposit-tab">🏦 Fixed Deposit</button>
     <button class="tab" onclick="switchTab('esusu',this)" id="esusu-tab">🤝 Contribution Groups</button>
     <button class="tab" onclick="switchTab('settlement',this)" id="settlement-tab">🏛️ Settlement</button>
+    <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
   </div>
 
   <!-- USERS TAB -->
@@ -825,6 +826,47 @@
       </div>
     </div>
   </div>
+  <!-- XAMEPAY_INVESTORS_ADMIN_V1 -->
+  <div id="tab-investors" class="content hidden">
+    <div class="card">
+      <div class="sl">INVESTOR OPPORTUNITIES</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Shows offers from an SEC-registered partner and records who is interested. No money is taken here.</p>
+      <div class="field"><label class="label" for="iv-secret">Admin secret</label>
+        <input type="password" id="iv-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')ivLoad()"></div>
+      <button class="btn btn-primary" onclick="ivLoad()">Load</button>
+      <div id="iv-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="iv-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card"><div class="sl">OPPORTUNITIES</div><div id="iv-list"></div>
+        <button class="btn btn-primary btn-full" onclick="ivEdit(null)">Add an opportunity</button></div>
+      <div class="card hidden" id="iv-people-card" style="scroll-margin-top:90px"><div class="sl" id="iv-people-title">INTERESTED PEOPLE</div><div id="iv-people"></div></div>
+      <div class="card hidden" id="iv-form" style="scroll-margin-top:90px">
+        <div class="sl" id="iv-form-title">OPPORTUNITY</div>
+        <div class="field"><label class="label" for="iv-title">Title</label><input id="iv-title" maxlength="80" class="input"></div>
+        <div class="field"><label class="label" for="iv-provider">Who offers it</label><input id="iv-provider" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="iv-secNumber">The provider's SEC registration number</label><input id="iv-secNumber" maxlength="60" class="input"></div>
+        <div class="field"><label class="label" for="iv-summary">Short summary (shown in the list)</label><input id="iv-summary" maxlength="200" class="input"></div>
+        <div class="field"><label class="label" for="iv-details">Details</label><textarea id="iv-details" maxlength="4000" rows="6" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <div class="field"><label class="label" for="iv-returns">What it may pay, as the provider states it</label><input id="iv-returns" maxlength="200" class="input"></div>
+        <div class="field"><label class="label" for="iv-riskNote">What could go wrong (shown to users)</label><textarea id="iv-riskNote" maxlength="1000" rows="3" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <div class="field"><label class="label" for="iv-risk">Risk</label><select id="iv-risk" class="input"><option value="High">High</option><option value="Medium">Medium</option><option value="Low">Low</option></select></div>
+        <div class="field"><label class="label" for="iv-duration">How long money is tied up</label><input id="iv-duration" maxlength="60" class="input"></div>
+        <div class="field"><label class="label" for="iv-minAmount">Lowest amount (NGN)</label><input id="iv-minAmount" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-closesOn">Closing date (optional)</label><input id="iv-closesOn" type="date" class="input" style="color-scheme:dark"></div>
+        <div class="field"><label class="label" for="iv-status">Status</label><select id="iv-status" class="input"><option value="draft">Draft: only here</option><option value="published">Published: shown in XamePay</option><option value="closed">Closed</option></select></div>
+        <div style="display:flex;gap:8px"><button class="btn btn-ghost" onclick="ivEl('form').classList.add('hidden')">Close</button>
+          <button class="btn btn-primary btn-full" id="iv-item-save" onclick="ivSaveItem()">Save opportunity</button></div>
+      </div>
+      <div class="card">
+        <div class="sl">ACCESS</div>
+        <div class="field"><label class="label" for="iv-partnerName">SEC-registered partner (shown to users)</label><input id="iv-partnerName" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="iv-partnerSecNumber">Partner's SEC registration number</label><input id="iv-partnerSecNumber" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="iv-testers">Test accounts (XameIDs, separated by commas)</label><input id="iv-testers" maxlength="1000" class="input"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="iv-enabled"> Available to ALL users</label>
+        <button class="btn btn-primary btn-full" id="iv-save" onclick="ivSave()">Save access</button>
+      </div>
+    </div>
+  </div>
   <div id="tab-log" class="content hidden">
     <div class="card">
       <div class="sl">ACTION LOG</div>
@@ -911,7 +953,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1218,6 +1260,88 @@ async function stSave() {
   stEl('save').disabled = false;
   if (r) { stShow(r); stEl('msg').textContent = 'Saved. Check that each account shows the right name.'; }
   stEl('msg').scrollIntoView({ block: 'center' });
+}
+// XAMEPAY_INVESTORS_ADMIN_V1: investor opportunities
+const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status'];
+const ivEl = id => document.getElementById('iv-' + id);
+let ivItems = [], ivId = null, ivWasEnabled = false;
+async function ivCall(path, body) {
+  const secret = ivEl('secret').value.trim();
+  if (!secret) { ivEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/investors' + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { ivEl('msg').textContent = r.message || 'Request failed.'; ivEl('msg').scrollIntoView({ block: 'center' }); return null; }
+    return r;
+  } catch (e) { ivEl('msg').textContent = 'Request failed: ' + e.message; ivEl('msg').scrollIntoView({ block: 'center' }); return null; }
+}
+function ivNode(tag, text, style) { const n = document.createElement(tag); if (text) n.textContent = text; if (style) n.style.cssText = style; return n; }
+function ivButton(text, onclick) { const b = ivNode('button', text); b.className = 'btn btn-ghost'; b.style.padding = '6px 12px'; b.onclick = onclick; return b; }
+function ivShow(r) {
+  const s = r.settings;
+  ivItems = r.items;
+  ivEl('partnerName').value = s.partnerName; ivEl('partnerSecNumber').value = s.partnerSecNumber;
+  ivEl('testers').value = s.testUserIds.join(', '); ivEl('enabled').checked = ivWasEnabled = s.enabled;
+  ivEl('list').textContent = '';
+  if (!ivItems.length) ivEl('list').appendChild(ivNode('p', 'Nothing here yet.', 'color:#9CA3AF;font-size:14px;margin-bottom:12px'));
+  ivItems.forEach(function (x) {
+    const d = ivNode('div', '', 'border-bottom:1px solid #1F2937;padding-bottom:12px;margin-bottom:12px');
+    d.appendChild(ivNode('div', x.title, 'font-weight:600'));
+    d.appendChild(ivNode('div', (x.expired ? 'Closed (date passed)' : x.status.charAt(0).toUpperCase() + x.status.slice(1)) + ' · ' + x.people + ' interested · ' + fdNaira(x.total), 'font-size:13px;color:#9CA3AF;margin:4px 0'));
+    if (x.status === 'published' && !x.secNumber) d.appendChild(ivNode('div', 'No SEC number: only test accounts can see this.', 'font-size:13px;color:#FBBF24;margin-bottom:4px'));
+    const row = ivNode('div', '', 'display:flex;gap:8px;margin-top:8px');
+    row.appendChild(ivButton('Edit', function () { ivEdit(x.id); }));
+    row.appendChild(ivButton('Interested people', function () { ivPeople(x.id); }));
+    d.appendChild(row); ivEl('list').appendChild(d);
+  });
+  ivEl('body').classList.remove('hidden'); ivEl('body').style.display = 'flex';
+}
+async function ivLoad() {
+  ivEl('msg').textContent = 'Loading...';
+  const r = await ivCall('');
+  if (r) { ivShow(r); ivEl('msg').textContent = 'Loaded. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); }
+}
+function ivEdit(id) {
+  const x = ivItems.find(function (i) { return i.id === id; }) || { risk: 'High', status: 'draft', minAmount: '' };
+  ivId = x.id || null;
+  IV_FIELDS.forEach(function (k) { ivEl(k).value = x[k] == null ? '' : x[k]; });
+  ivEl('closesOn').value = x.closesAt ? new Date(x.closesAt).toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' }) : '';
+  ivEl('form-title').textContent = ivId ? 'EDIT OPPORTUNITY' : 'NEW OPPORTUNITY';
+  ivEl('form').classList.remove('hidden'); ivEl('form').scrollIntoView({ block: 'start' });
+}
+async function ivSaveItem() {
+  const body = { id: ivId, closesOn: ivEl('closesOn').value };
+  IV_FIELDS.forEach(function (k) { body[k] = ivEl(k).value; });
+  if (body.status === 'published' && !confirm('Publish this in XamePay? Check that the provider really is registered with the SEC.')) return;
+  ivEl('item-save').disabled = true;
+  const r = await ivCall('/item', body);
+  ivEl('item-save').disabled = false;
+  if (r) { ivShow(r); ivEl('form').classList.add('hidden'); ivEl('msg').textContent = 'Opportunity saved.'; ivEl('msg').scrollIntoView({ block: 'center' }); }
+}
+async function ivPeople(id) {
+  const r = await ivCall('/people?id=' + encodeURIComponent(id));
+  if (!r) return;
+  ivEl('people-title').textContent = 'INTERESTED: ' + (ivItems.find(function (i) { return i.id === id; }) || {}).title;
+  ivEl('people').textContent = '';
+  if (!r.people.length) ivEl('people').appendChild(ivNode('p', 'Nobody yet.', 'color:#9CA3AF;font-size:14px'));
+  r.people.forEach(function (p) {
+    const l = ivNode('label', '', 'display:flex;gap:10px;align-items:center;font-size:14px;padding:8px 0'), c = document.createElement('input');
+    c.type = 'checkbox'; c.checked = p.contacted;
+    c.onchange = async function () { c.disabled = true; if (!(await ivCall('/contacted', { id: id, userId: p.userId, contacted: c.checked }))) c.checked = !c.checked; c.disabled = false; };
+    l.appendChild(c); l.appendChild(ivNode('span', p.name + ' (' + p.userId + ') · ' + fdNaira(p.amount) + ' · ' + new Date(p.at).toLocaleDateString('en-GB')));
+    ivEl('people').appendChild(l);
+  });
+  ivEl('people').appendChild(ivNode('p', 'Tick a person once you have contacted them.', 'color:#9CA3AF;font-size:13px;margin-top:8px'));
+  ivEl('people-card').classList.remove('hidden'); ivEl('people-card').scrollIntoView({ block: 'start' });
+}
+async function ivSave() {
+  const enabled = ivEl('enabled').checked;
+  if (enabled && !ivWasEnabled && !confirm('This shows investment offers to ALL users. Only continue if the partner is registered with the SEC and has agreed in writing. Continue?')) return;
+  ivEl('save').disabled = true;
+  const r = await ivCall('', { enabled: enabled, partnerName: ivEl('partnerName').value, partnerSecNumber: ivEl('partnerSecNumber').value,
+    testUserIds: ivEl('testers').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) });
+  ivEl('save').disabled = false;
+  if (r) { ivShow(r); ivEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); ivEl('msg').scrollIntoView({ block: 'center' }); }
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');
