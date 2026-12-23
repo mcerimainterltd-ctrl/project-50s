@@ -838,7 +838,8 @@
     </div>
     <div id="iv-body" class="hidden" style="flex-direction:column;gap:16px">
       <div class="card"><div class="sl">OPPORTUNITIES</div><div id="iv-list"></div>
-        <button class="btn btn-primary btn-full" onclick="ivEdit(null)">Add an opportunity</button></div>
+        <button class="btn btn-primary btn-full" onclick="ivEdit(null)">Add an opportunity</button>
+        <button class="btn btn-ghost btn-full" style="margin-top:8px" onclick="ivEdit('example')">Add the XamePay investment (filled in)</button></div>
       <div class="card hidden" id="iv-people-card" style="scroll-margin-top:90px"><div class="sl" id="iv-people-title">INTERESTED PEOPLE</div><div id="iv-people"></div></div>
       <div class="card hidden" id="iv-form" style="scroll-margin-top:90px">
         <div class="sl" id="iv-form-title">OPPORTUNITY</div>
@@ -852,6 +853,14 @@
         <div class="field"><label class="label" for="iv-risk">Risk</label><select id="iv-risk" class="input"><option value="High">High</option><option value="Medium">Medium</option><option value="Low">Low</option></select></div>
         <div class="field"><label class="label" for="iv-duration">How long money is tied up</label><input id="iv-duration" maxlength="60" class="input"></div>
         <div class="field"><label class="label" for="iv-minAmount">Lowest amount (NGN)</label><input id="iv-minAmount" type="number" min="0" step="any" class="input"></div>
+        <!-- XAMEPAY_INVEST_TERMS_V1 XAMEPAY_INVEST_GROW_V1 -->
+        <div class="field"><label class="label" for="iv-maxAmount">Highest amount (NGN)</label><input id="iv-maxAmount" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-minYears">Fewest years</label><input id="iv-minYears" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-maxYears">Most years</label><input id="iv-maxYears" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-monthlyRate">Interest per month (%), paid out or added once a year</label><input id="iv-monthlyRate" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-noticeMonths">Months of notice to leave</label><input id="iv-noticeMonths" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="iv-agreement">Agreement to accept (leave empty if there is none)</label><textarea id="iv-agreement" maxlength="6000" rows="10" class="input" style="resize:vertical;font-family:inherit"></textarea>
+          <p style="font-size:13px;color:#9CA3AF;line-height:1.5;margin-top:6px">{min} {max} {minYears} {maxYears} {rate} {yearly} {notice} are filled in from the boxes above. Changes apply to new acceptances only.</p></div>
         <div class="field"><label class="label" for="iv-closesOn">Closing date (optional)</label><input id="iv-closesOn" type="date" class="input" style="color-scheme:dark"></div>
         <div class="field"><label class="label" for="iv-status">Status</label><select id="iv-status" class="input"><option value="draft">Draft: only here</option><option value="published">Published: shown in XamePay</option><option value="closed">Closed</option></select></div>
         <!-- XAMEPAY_INVESTORS_PIN_V1 -->
@@ -1264,9 +1273,9 @@ async function stSave() {
   stEl('msg').scrollIntoView({ block: 'center' });
 }
 // XAMEPAY_INVESTORS_ADMIN_V1: investor opportunities
-const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status'];
+const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status', 'maxAmount', 'minYears', 'maxYears', 'monthlyRate', 'noticeMonths', 'agreement'];
 const ivEl = id => document.getElementById('iv-' + id);
-let ivItems = [], ivId = null, ivWasEnabled = false;
+let ivExample = null, ivItems = [], ivId = null, ivWasEnabled = false;
 async function ivCall(path, body) {
   const secret = ivEl('secret').value.trim();
   if (!secret) { ivEl('msg').textContent = 'Enter the admin secret first.'; return null; }
@@ -1281,7 +1290,7 @@ function ivNode(tag, text, style) { const n = document.createElement(tag); if (t
 function ivButton(text, onclick) { const b = ivNode('button', text); b.className = 'btn btn-ghost'; b.style.padding = '6px 12px'; b.onclick = onclick; return b; }
 function ivShow(r) {
   const s = r.settings;
-  ivItems = r.items;
+  ivItems = r.items; ivExample = r.example;
   ivEl('partnerName').value = s.partnerName; ivEl('partnerSecNumber').value = s.partnerSecNumber;
   ivEl('testers').value = s.testUserIds.join(', '); ivEl('enabled').checked = ivWasEnabled = s.enabled;
   ivEl('list').textContent = '';
@@ -1304,7 +1313,7 @@ async function ivLoad() {
   if (r) { ivShow(r); ivEl('msg').textContent = 'Loaded. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); }
 }
 function ivEdit(id) {
-  const x = ivItems.find(function (i) { return i.id === id; }) || { risk: 'High', status: 'draft', minAmount: '' };
+  const x = (id === 'example' && ivExample) || ivItems.find(function (i) { return i.id === id; }) || { risk: 'High', status: 'draft', minAmount: '' };
   ivId = x.id || null;
   IV_FIELDS.forEach(function (k) { ivEl(k).value = x[k] == null ? '' : x[k]; });
   ivEl('pinned').checked = x.pinned === true;
@@ -1331,7 +1340,7 @@ async function ivPeople(id) {
     const l = ivNode('label', '', 'display:flex;gap:10px;align-items:center;font-size:14px;padding:8px 0'), c = document.createElement('input');
     c.type = 'checkbox'; c.checked = p.contacted;
     c.onchange = async function () { c.disabled = true; if (!(await ivCall('/contacted', { id: id, userId: p.userId, contacted: c.checked }))) c.checked = !c.checked; c.disabled = false; };
-    l.appendChild(c); l.appendChild(ivNode('span', p.name + ' (' + p.userId + ') · ' + fdNaira(p.amount) + ' · ' + new Date(p.at).toLocaleDateString('en-GB')));
+    l.appendChild(c); l.appendChild(ivNode('span', p.name + ' (' + p.userId + ') · ' + fdNaira(p.amount) + (p.acceptedAt ? ' · ' + p.years + (p.years === 1 ? ' year' : ' years') + ' at ' + p.monthlyRate + '% a month · ' + (p.payout === 'grow' ? 'interest grows' : 'interest paid yearly') + ' · accepted' : '') + ' · ' + new Date(p.at).toLocaleDateString('en-GB')));
     ivEl('people').appendChild(l);
   });
   ivEl('people').appendChild(ivNode('p', 'Tick a person once you have contacted them.', 'color:#9CA3AF;font-size:13px;margin-top:8px'));
