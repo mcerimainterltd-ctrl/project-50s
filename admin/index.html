@@ -854,6 +854,8 @@
         <div class="field"><label class="label" for="iv-minAmount">Lowest amount (NGN)</label><input id="iv-minAmount" type="number" min="0" step="any" class="input"></div>
         <div class="field"><label class="label" for="iv-closesOn">Closing date (optional)</label><input id="iv-closesOn" type="date" class="input" style="color-scheme:dark"></div>
         <div class="field"><label class="label" for="iv-status">Status</label><select id="iv-status" class="input"><option value="draft">Draft: only here</option><option value="published">Published: shown in XamePay</option><option value="closed">Closed</option></select></div>
+        <!-- XAMEPAY_INVESTORS_PIN_V1 -->
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="iv-pinned"> Show first in the list</label>
         <div style="display:flex;gap:8px"><button class="btn btn-ghost" onclick="ivEl('form').classList.add('hidden')">Close</button>
           <button class="btn btn-primary btn-full" id="iv-item-save" onclick="ivSaveItem()">Save opportunity</button></div>
       </div>
@@ -1286,7 +1288,7 @@ function ivShow(r) {
   if (!ivItems.length) ivEl('list').appendChild(ivNode('p', 'Nothing here yet.', 'color:#9CA3AF;font-size:14px;margin-bottom:12px'));
   ivItems.forEach(function (x) {
     const d = ivNode('div', '', 'border-bottom:1px solid #1F2937;padding-bottom:12px;margin-bottom:12px');
-    d.appendChild(ivNode('div', x.title, 'font-weight:600'));
+    d.appendChild(ivNode('div', (x.pinned ? '⭐ ' : '') + x.title, 'font-weight:600'));
     d.appendChild(ivNode('div', (x.expired ? 'Closed (date passed)' : x.status.charAt(0).toUpperCase() + x.status.slice(1)) + ' · ' + x.people + ' interested · ' + fdNaira(x.total), 'font-size:13px;color:#9CA3AF;margin:4px 0'));
     if (x.status === 'published' && !x.secNumber) d.appendChild(ivNode('div', 'No SEC number: only test accounts can see this.', 'font-size:13px;color:#FBBF24;margin-bottom:4px'));
     const row = ivNode('div', '', 'display:flex;gap:8px;margin-top:8px');
@@ -1305,12 +1307,13 @@ function ivEdit(id) {
   const x = ivItems.find(function (i) { return i.id === id; }) || { risk: 'High', status: 'draft', minAmount: '' };
   ivId = x.id || null;
   IV_FIELDS.forEach(function (k) { ivEl(k).value = x[k] == null ? '' : x[k]; });
+  ivEl('pinned').checked = x.pinned === true;
   ivEl('closesOn').value = x.closesAt ? new Date(x.closesAt).toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' }) : '';
   ivEl('form-title').textContent = ivId ? 'EDIT OPPORTUNITY' : 'NEW OPPORTUNITY';
   ivEl('form').classList.remove('hidden'); ivEl('form').scrollIntoView({ block: 'start' });
 }
 async function ivSaveItem() {
-  const body = { id: ivId, closesOn: ivEl('closesOn').value };
+  const body = { id: ivId, closesOn: ivEl('closesOn').value, pinned: ivEl('pinned').checked };
   IV_FIELDS.forEach(function (k) { body[k] = ivEl(k).value; });
   if (body.status === 'published' && !confirm('Publish this in XamePay? Check that the provider really is registered with the SEC.')) return;
   ivEl('item-save').disabled = true;

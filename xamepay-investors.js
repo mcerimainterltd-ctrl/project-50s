@@ -11,7 +11,8 @@ const naira = n => '₦' + Number(n).toLocaleString('en-NG', { maximumFractionDi
 module.exports = function installInvestors(deps) {
     const { app, mongoose, requireWalletSessionOwner, verifyAdminSecret } = deps;
 
-    const shape = { minAmount: { type: Number, default: 0 }, risk: { type: String, enum: RISKS, default: 'High' }, status: { type: String, enum: STATUSES, default: 'draft' },
+    // XAMEPAY_INVESTORS_PIN_V1: pinned items are listed first
+    const shape = { pinned: { type: Boolean, default: false }, minAmount: { type: Number, default: 0 }, risk: { type: String, enum: RISKS, default: 'High' }, status: { type: String, enum: STATUSES, default: 'draft' },
         closesAt: { type: Date, default: null }, createdAt: { type: Date, default: Date.now }, updatedAt: Date };
     for (const k of Object.keys(TEXTS)) shape[k] = { type: String, default: '' };
     const Item = mongoose.model('XamePayOpportunity', new mongoose.Schema(shape, { versionKey: false }));
@@ -52,7 +53,7 @@ module.exports = function installInvestors(deps) {
     user('get', '/api/wallet/investors', async (userId, b, res, s) => {
         if (!mayOpen(s, userId)) return res.json({ success: true, visible: false, items: [] });
         const now = new Date();
-        const [items, mine] = await Promise.all([Item.find({ status: 'published' }).sort({ createdAt: -1 }).limit(50).lean(), Interest.find({ userId }).lean()]);
+        const [items, mine] = await Promise.all([Item.find({ status: 'published' }).sort({ pinned: -1, createdAt: -1 }).limit(50).lean(), Interest.find({ userId }).lean()]);
         const amounts = new Map(mine.map(i => [i.opportunityId, i.amount]));
         return res.json({ success: true, visible: true, partnerName: s.partnerName, partnerSecNumber: s.partnerSecNumber,
             items: items.filter(x => open(x, now) && maySee(s, userId, x)).map(x => ({ ...view(x), myAmount: amounts.get(String(x._id)) || 0 })) });
@@ -86,11 +87,11 @@ module.exports = function installInvestors(deps) {
     });
     const A = '/api/admin/xamepay/investors';
     const everything = async () => {
-        const [settings, items, counts] = await Promise.all([getSettings(), Item.find({}).sort({ createdAt: -1 }).limit(200).lean(),
+        const [settings, items, counts] = await Promise.all([getSettings(), Item.find({}).sort({ pinned: -1, createdAt: -1 }).limit(200).lean(),
             Interest.aggregate([{ $group: { _id: '$opportunityId', people: { $sum: 1 }, total: { $sum: '$amount' } } }])]);
         const by = new Map(counts.map(c => [String(c._id), c])), now = new Date();
         return { success: true, settings, items: items.map(x => { const c = by.get(String(x._id)) || { people: 0, total: 0 };
-            return { ...view(x), status: x.status, expired: x.status === 'published' && !open(x, now), people: c.people, total: money(c.total) }; }) };
+            return { ...view(x), pinned: x.pinned === true, status: x.status, expired: x.status === 'published' && !open(x, now), people: c.people, total: money(c.total) }; }) };
     };
     admin('get', A, async (b, res) => res.json(await everything()));
     admin('post', A, async (b, res) => {
@@ -114,6 +115,7 @@ module.exports = function installInvestors(deps) {
         if (!(set.minAmount >= 0 && set.minAmount <= 1e9) || set.minAmount !== money(set.minAmount)) return fail(res, 400, 'Enter a valid lowest amount.');
         if (!RISKS.includes(b.risk)) return fail(res, 400, 'Choose the risk: Low, Medium or High.');
         if (!STATUSES.includes(b.status)) return fail(res, 400, 'Choose draft, published or closed.');
+        if (b.pinned !== undefined) set.pinned = b.pinned === true;
         set.risk = b.risk; set.status = b.status; set.closesAt = null;
         if (b.closesOn) {
             const d = /^\d{4}-\d{2}-\d{2}$/.test(String(b.closesOn)) ? new Date(b.closesOn + 'T23:59:59+01:00') : new Date(NaN); // end of that day in Lagos
