@@ -17058,6 +17058,14 @@ try {
         verifyAdminSecret: (...a) => verifyAdminSecret(...a) });
 } catch (e) { console.error('XAMEPAY_INVESTORS_V1 not loaded:', e.message); }
 
+// XAMEPAY_PROFILE_V1: the user's own photo in XamePay (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-profile')({ app, mongoose,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        upload: (bytes, name) => uploadToImageKit(bytes, name, 'profile_pics'),
+        announce: data => io.emit('profile-updated', data) });
+} catch (e) { console.error('XAMEPAY_PROFILE_V1 not loaded:', e.message); }
+
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,
