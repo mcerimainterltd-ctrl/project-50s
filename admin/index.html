@@ -450,6 +450,18 @@
       <button class="btn" style="background:#EF4444;color:#fff;margin-top:8px" onclick="wipeVirtualAccounts()" id="wipe-btn">🗑️ Wipe All Virtual Accounts</button>
       <div id="wipe-msg" style="margin-top:10px"></div>
     </div>
+    <!-- XAMEPAY_PIN_RESET_V1 -->
+    <div class="card">
+      <div class="sl">RESET A TRANSACTION PIN</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Clears a user's transaction PIN when they have forgotten it, so they can set a new one in the app. This never sets a PIN for them and never shows their PIN. The user keeps full control of their money.</p>
+      <div class="field"><label class="label" for="rp-secret">Admin secret</label>
+        <input type="password" id="rp-secret" class="input mono" autocomplete="off" placeholder="Admin secret"></div>
+      <div class="field"><label class="label" for="rp-xameid">User's XameID</label>
+        <input id="rp-xameid" class="input mono" autocomplete="off" placeholder="e.g. 05xxxxxxxxx" onkeydown="if(event.key==='Enter')rpReset()"></div>
+      <button class="btn btn-primary" onclick="rpReset()">Clear this user's PIN</button>
+      <div id="rp-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+
   </div>
 
   <!-- XAMETEL TAB -->
@@ -1354,6 +1366,26 @@ async function ivSave() {
     testUserIds: ivEl('testers').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) });
   ivEl('save').disabled = false;
   if (r) { ivShow(r); ivEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); ivEl('msg').scrollIntoView({ block: 'center' }); }
+}
+// XAMEPAY_PIN_RESET_V1
+async function rpReset() {
+  const secret = document.getElementById('rp-secret').value.trim();
+  const xameId = document.getElementById('rp-xameid').value.trim();
+  const msg = document.getElementById('rp-msg');
+  if (!secret) { msg.style.color = '#FBBF24'; msg.textContent = 'Enter the admin secret.'; return; }
+  if (!xameId) { msg.style.color = '#FBBF24'; msg.textContent = "Enter the user's XameID."; return; }
+  if (!confirm('Clear the transaction PIN for ' + xameId + '? They will set a new one in the app.')) return;
+  msg.style.color = '#9CA3AF'; msg.textContent = 'Working...';
+  try {
+    const res = await fetch(SERVER + '/api/admin/wallet/reset-pin', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+      body: JSON.stringify({ xameId })
+    });
+    const r = await res.json();
+    msg.style.color = r.success ? '#34D399' : '#F87171';
+    msg.textContent = r.message || (r.success ? 'Done.' : 'Request failed.');
+    if (r.success) document.getElementById('rp-xameid').value = '';
+  } catch (e) { msg.style.color = '#F87171'; msg.textContent = 'Request failed: ' + e.message; }
 }
 async function loadSipSettings() {
   const msg = document.getElementById('xt-sip-msg');

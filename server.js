@@ -17995,6 +17995,29 @@ app.post('/api/wallet/fund/verify', async (req, res) => {
 });
 
 // ── Transaction PIN ──────────────────────────────────────────────────────────
+app.post('/api/admin/wallet/reset-pin', async (req, res) => {
+    if (!verifyAdminSecret(req, res)) return;
+    try {
+        const xameId = String((req.body && req.body.xameId) || '').trim();
+        if (!xameId) return res.status(400).json({ success: false, message: 'Enter the XameID.' });
+        const user = await User.findOne({ xameId }).select('xameId firstName lastName').lean();
+        if (!user) return res.status(404).json({ success: false, message: 'No user with that XameID.' });
+        const wallet = await Wallet.findOne({ xameId });
+        if (!wallet) return res.status(404).json({ success: false, message: 'That user has no wallet.' });
+        const had = Boolean(wallet.transactionPin);
+        await Wallet.updateOne({ xameId }, { $set: { transactionPin: '', pinEnabled: false, pinAttempts: 0, pinLockedUntil: null } });
+        console.log('XAMEPAY_PIN_RESET_V1 by', (req.headers['x-forwarded-for'] || req.ip || '?'), 'for', xameId, 'hadPin=' + had);
+        const name = [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || xameId;
+        return res.json({ success: true, name, hadPin: had,
+            message: had
+                ? name + "'s PIN has been cleared. They should open XamePay and set a new PIN in Settings."
+                : name + ' had no PIN set. Nothing to clear; they can set one in Settings.' });
+    } catch (e) {
+        console.error('XAMEPAY_PIN_RESET_V1 failed:', e.message);
+        return res.status(500).json({ success: false, message: 'Could not reset the PIN. Please try again.' });
+    }
+});
+
 app.post('/api/wallet/pin/set', async (req, res) => {
     const { userId, pin } = req.body;
     if (!userId || !pin || !/^\d{4,6}$/.test(pin))
