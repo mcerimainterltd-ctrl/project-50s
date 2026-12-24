@@ -18625,10 +18625,25 @@ const discoveryPostSchema = new mongoose.Schema({
     isRemix:             { type: Boolean, default: false },
 });
 discoveryPostSchema.index({ region: 1, ts: -1 });
-// TTL index: auto-delete posts where pulseExpiresAt is set and reached
-discoveryPostSchema.index({ pulseExpiresAt: 1 },
-    { expireAfterSeconds: 0, sparse: true });
+// DISCOVERY_NO_EXPIRE_V1: the TTL index that deleted posts has been removed (dropped from MongoDB at startup below)
 const DiscoveryPost = mongoose.model('DiscoveryPost', discoveryPostSchema);
+// DISCOVERY_NO_EXPIRE_V1: once connected, drop the old delete-on-expiry index and stop every post's countdown
+(function discoveryNoExpireV1() {
+    const run = async () => {
+        try {
+            await DiscoveryPost.collection.dropIndex('pulseExpiresAt_1');
+            console.log('[DISCOVERY_NO_EXPIRE_V1] TTL index dropped');
+        } catch (e) {
+            if (e && (e.code === 27 || e.codeName === 'IndexNotFound')) console.log('[DISCOVERY_NO_EXPIRE_V1] TTL index already gone');
+            else console.error('[DISCOVERY_NO_EXPIRE_V1] dropIndex failed:', e && e.message);
+        }
+        try {
+            const r = await DiscoveryPost.updateMany({ pulseExpiresAt: { $ne: null } }, { $set: { pulseExpiresAt: null } });
+            console.log('[DISCOVERY_NO_EXPIRE_V1] countdowns cleared on', r.modifiedCount, 'posts');
+        } catch (e) { console.error('[DISCOVERY_NO_EXPIRE_V1] clear failed:', e && e.message); }
+    };
+    if (mongoose.connection.readyState === 1) run(); else mongoose.connection.once('open', run);
+})();
 
 
 const discoveryStorySchema = new mongoose.Schema({
@@ -19436,17 +19451,9 @@ app.post('/api/discover/view', async (req, res) => {
         const newViewCount = (post.viewCount || 0) + 1;
         const update = { $inc: { viewCount: 1 } };
 
-        if (!post.isImmortal) {
-            if (newViewCount >= 50) {
-                // Immortalize — remove expiry forever
-                update.$set = { isImmortal: true, pulseExpiresAt: null };
-            } else if (newViewCount >= 5) {
-                // Has engagement — extend expiry by 48h from now
-                update.$set = { pulseExpiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000) };
-            } else if (newViewCount >= 1) {
-                // First view — extend expiry by 24h more
-                update.$set = { pulseExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) };
-            }
+        // DISCOVERY_NO_EXPIRE_V1: a view never puts a post on a delete timer; 50 views still marks it immortal
+        if (!post.isImmortal && newViewCount >= 50) {
+            update.$set = { isImmortal: true, pulseExpiresAt: null };
         }
 
         // Track unique viewer (cap at 100)
