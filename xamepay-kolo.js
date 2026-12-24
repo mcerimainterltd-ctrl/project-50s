@@ -31,6 +31,8 @@ module.exports = function installKolo(deps) {
         targetAmount: { type: Number, default: 0 },
         cadence: { type: String, enum: CADENCES, default: 'manual' },
         sweepAmount: { type: Number, default: 0 },
+        minSweep: { type: Number, default: 0 },
+        maxSweep: { type: Number, default: 0 },
         balance: { type: Number, default: 0 },
         totalSaved: { type: Number, default: 0 },
         totalFees: { type: Number, default: 0 },
@@ -117,7 +119,7 @@ module.exports = function installKolo(deps) {
     const matured = (k, now) => k.mode === 'date' ? (k.targetDate && now >= new Date(k.targetDate))
         : k.mode === 'target' ? (k.targetAmount > 0 && k.balance >= k.targetAmount) : false;
     const view = (k, now = new Date()) => ({ id: String(k._id), name: k.name, mode: k.mode, targetDate: k.targetDate, targetAmount: k.targetAmount,
-        cadence: k.cadence, sweepAmount: k.sweepAmount, balance: money(k.balance), totalSaved: money(k.totalSaved), totalFees: money(k.totalFees),
+        cadence: k.cadence, sweepAmount: k.sweepAmount, minSweep: money(k.minSweep), maxSweep: money(k.maxSweep), balance: money(k.balance), totalSaved: money(k.totalSaved), totalFees: money(k.totalFees),
         status: k.status, nextSweepAt: k.nextSweepAt, matured: k.status === 'active' && matured(k, now),
         canWithdraw: k.status === 'active' && (k.mode === 'anytime' || matured(k, now)) });
 
@@ -157,15 +159,37 @@ module.exports = function installKolo(deps) {
                 doc.targetAmount = t;
             }
             if (b.cadence !== 'manual') {
-                const a = money(b.sweepAmount);
-                if (!(a >= s.minSweep && a <= s.maxSweep)) return fail(res, 400, 'BAD_SWEEP', 'Auto-save must be between ' + naira(s.minSweep) + ' and ' + naira(s.maxSweep) + '.');
-                doc.sweepAmount = a; doc.nextSweepAt = nextSweep(now, b.cadence);
+                const mn = money(b.minSweep), mx = money(b.maxSweep);
+                if (!(mn >= s.minSweep && mn <= s.maxSweep)) return fail(res, 400, 'BAD_MIN', 'Smallest auto-save must be between ' + naira(s.minSweep) + ' and ' + naira(s.maxSweep) + '.');
+                if (!(mx >= mn && mx <= s.maxSweep)) return fail(res, 400, 'BAD_MAX', 'Largest auto-save must be between ' + naira(mn) + ' and ' + naira(s.maxSweep) + '.');
+                doc.minSweep = mn; doc.maxSweep = mx; doc.sweepAmount = mn; doc.nextSweepAt = nextSweep(now, b.cadence);
             }
             if (await Kolo.countDocuments({ userId: u, status: 'active' }) >= s.maxActivePerUser)
                 return fail(res, 409, 'TOO_MANY', 'You already have ' + s.maxActivePerUser + ' active savings. Close one first.');
             const k = await Kolo.create([doc]);
             return res.json({ success: true, kolo: view(Array.isArray(k) ? k[0] : k, now) });
         } catch (e) { console.error('XAMEPAY_KOLO_V1 create:', e.message); return fail(res, 500, 'ERROR', 'Could not create this savings.'); }
+    });
+
+    app.post('/api/wallet/kolo/update', async (req, res) => {
+        try {
+            const b = req.body || {}, u = await own(req, res, b); if (!u) return;
+            const s = await getSettings();
+            const k = await Kolo.findOne({ _id: String(b.id || ''), userId: u, status: 'active' }).lean();
+            if (!k) return fail(res, 404, 'NOT_FOUND', 'That savings was not found.');
+            const set = { updatedAt: new Date() };
+            if (b.name !== undefined) set.name = cleanName(b.name) || k.name;
+            if (k.cadence !== 'manual' && (b.minSweep !== undefined || b.maxSweep !== undefined)) {
+                const mn = money(b.minSweep !== undefined ? b.minSweep : (k.minSweep || k.sweepAmount));
+                const mx = money(b.maxSweep !== undefined ? b.maxSweep : (k.maxSweep || k.sweepAmount));
+                if (!(mn >= s.minSweep && mn <= s.maxSweep)) return fail(res, 400, 'BAD_MIN', 'Smallest auto-save must be between ' + naira(s.minSweep) + ' and ' + naira(s.maxSweep) + '.');
+                if (!(mx >= mn && mx <= s.maxSweep)) return fail(res, 400, 'BAD_MAX', 'Largest auto-save must be between ' + naira(mn) + ' and ' + naira(s.maxSweep) + '.');
+                set.minSweep = mn; set.maxSweep = mx; set.sweepAmount = mn;
+            }
+            await Kolo.updateOne({ _id: k._id, status: 'active' }, { $set: set, $inc: { rev: 1 } });
+            const fresh = await Kolo.findOne({ _id: k._id }).lean();
+            return res.json({ success: true, kolo: view(fresh, new Date()) });
+        } catch (e) { console.error('XAMEPAY_KOLO_V1 update:', e.message); return fail(res, 500, 'ERROR', 'Could not update this savings.'); }
     });
 
     app.post('/api/wallet/kolo/deposit', async (req, res) => {
@@ -220,8 +244,11 @@ module.exports = function installKolo(deps) {
                 await inTransaction(async session => {
                     const k = await Kolo.findOne({ _id: base._id, status: 'active' }).session(session).lean();
                     if (!k || !k.nextSweepAt || new Date(k.nextSweepAt) > now) return;
-                    const amt = Math.min(money(k.sweepAmount), s.maxSweep);
-                    const r = amt >= 1 ? await doSave(session, k, amt, s, 'Kolo auto-save · ' + k.name, now) : { ok: false };
+                    const w = await Wallet.findOne({ xameId: k.userId, currency: { $in: [CURRENCY, '', null] } }).session(session).lean();
+                    const bal = money(w ? w.balance : 0);
+                    const mn = money(k.minSweep || k.sweepAmount), mx = money(k.maxSweep || k.sweepAmount);
+                    const amt = Math.min(bal, mx);
+                    const r = (bal >= mn && amt >= 1) ? await doSave(session, k, amt, s, 'Kolo auto-save · ' + k.name, now) : { ok: false };
                     // Whether it saved or the balance was too low, move the clock forward so sweeps never stack.
                     await Kolo.updateOne({ _id: k._id }, { $set: {
                         nextSweepAt: nextSweep(now, k.cadence), lastSweepAt: r.ok ? now : k.lastSweepAt, updatedAt: now } }, { session });
