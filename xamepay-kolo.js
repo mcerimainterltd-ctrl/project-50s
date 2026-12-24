@@ -192,6 +192,17 @@ module.exports = function installKolo(deps) {
         } catch (e) { console.error('XAMEPAY_KOLO_V1 update:', e.message); return fail(res, 500, 'ERROR', 'Could not update this savings.'); }
     });
 
+    app.post('/api/wallet/kolo/delete', async (req, res) => {
+        try {
+            const b = req.body || {}, u = await own(req, res, b); if (!u) return;
+            const k = await Kolo.findOne({ _id: String(b.id || ''), userId: u, status: 'active' }).lean();
+            if (!k) return fail(res, 404, 'NOT_FOUND', 'That savings was not found.');
+            if (money(k.balance) > 0) return fail(res, 400, 'HAS_MONEY', 'This savings still has money. Cash it out first.');
+            await Kolo.updateOne({ _id: k._id, status: 'active' }, { $set: { status: 'closed', nextSweepAt: null, updatedAt: new Date() }, $inc: { rev: 1 } });
+            return res.json({ success: true });
+        } catch (e) { console.error('XAMEPAY_KOLO_V1 delete:', e.message); return fail(res, 500, 'ERROR', 'Could not delete this savings.'); }
+    });
+
     app.post('/api/wallet/kolo/deposit', async (req, res) => {
         try {
             const b = req.body || {}, u = await own(req, res, b); if (!u) return;
