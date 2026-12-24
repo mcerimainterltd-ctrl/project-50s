@@ -17066,6 +17066,15 @@ try {
         announce: data => io.emit('profile-updated', data) });
 } catch (e) { console.error('XAMEPAY_PROFILE_V1 not loaded:', e.message); }
 
+// XAMEPAY_KOLO_V1: personal savings (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-kolo')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        convertCheckPin: (...a) => convertCheckPin(...a),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_KOLO_V1 not loaded:', e.message); }
+
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,

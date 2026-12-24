@@ -259,6 +259,7 @@
     <button class="tab" onclick="switchTab('esusu',this)" id="esusu-tab">🤝 Contribution Groups</button>
     <button class="tab" onclick="switchTab('settlement',this)" id="settlement-tab">🏛️ Settlement</button>
     <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
+    <button class="tab" onclick="switchTab('kolo',this)" id="kolo-tab">🐷 Kolo</button>
   </div>
 
   <!-- USERS TAB -->
@@ -838,6 +839,32 @@
       </div>
     </div>
   </div>
+  <!-- XAMEPAY_KOLO_ADMIN_V1 -->
+  <div id="tab-kolo" class="content hidden">
+    <div class="card">
+      <div class="sl">PERSONAL SAVINGS (KOLO)</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Users save small amounts on their own, by hand or swept from their wallet daily, weekly or monthly, and cash out by their chosen rule. XamePay keeps the fee below on every save.</p>
+      <div class="field"><label class="label" for="ko-secret">Admin secret</label>
+        <input type="password" id="ko-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')koLoad()"></div>
+      <button class="btn btn-primary" onclick="koLoad()">Load</button>
+      <div id="ko-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="ko-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card">
+        <div class="sl">SETTINGS</div>
+        <div class="field"><label class="label" for="ko-feePercent">Fee XamePay keeps on each save (%)</label><input id="ko-feePercent" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="ko-minSweep">Smallest save / auto-save (NGN)</label><input id="ko-minSweep" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="ko-maxSweep">Largest save / auto-save (NGN)</label><input id="ko-maxSweep" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="ko-earlyBreakFeePercent">Fee for breaking a locked savings early (%)</label><input id="ko-earlyBreakFeePercent" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="ko-maxActivePerUser">Most active savings per user</label><input id="ko-maxActivePerUser" type="number" min="0" step="any" class="input"></div>
+        <div class="field"><label class="label" for="ko-testers">Test accounts (XameIDs, separated by commas)</label>
+          <textarea id="ko-testers" rows="2" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="ko-enabled"> Available to ALL users</label>
+        <button class="btn btn-primary btn-full" id="ko-save" onclick="koSave()">Save settings</button>
+      </div>
+      <div class="card"><div class="sl">NOW</div><div id="ko-totals" style="font-size:14px;color:#D1D5DB;line-height:1.8"></div></div>
+    </div>
+  </div>
   <!-- XAMEPAY_INVESTORS_ADMIN_V1 -->
   <div id="tab-investors" class="content hidden">
     <div class="card">
@@ -976,7 +1003,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1283,6 +1310,39 @@ async function stSave() {
   stEl('save').disabled = false;
   if (r) { stShow(r); stEl('msg').textContent = 'Saved. Check that each account shows the right name.'; }
   stEl('msg').scrollIntoView({ block: 'center' });
+}
+// XAMEPAY_KOLO_ADMIN_V1: personal savings
+const KO_NUM = ['feePercent', 'minSweep', 'maxSweep', 'earlyBreakFeePercent', 'maxActivePerUser'];
+const koEl = id => document.getElementById('ko-' + id);
+let koWasEnabled = false;
+async function koCall(body) {
+  const secret = koEl('secret').value.trim();
+  if (!secret) { koEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/kolo', { method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { koEl('msg').textContent = r.message || 'Request failed.'; return null; }
+    return r;
+  } catch (e) { koEl('msg').textContent = 'Request failed: ' + e.message; return null; }
+}
+function koShow(r) {
+  const s = r.settings;
+  KO_NUM.forEach(k => koEl(k).value = s[k]);
+  koEl('testers').value = (s.testUserIds || []).join(', ');
+  koEl('enabled').checked = koWasEnabled = s.enabled === true;
+  const t = r.totals || {};
+  koEl('totals').textContent = (t.count || 0) + ' active savings · ' + fdNaira(t.balance || 0) + ' held · ' + fdNaira(t.fees || 0) + ' in fees so far';
+  koEl('body').classList.remove('hidden'); koEl('body').style.display = 'flex';
+}
+async function koLoad() { koEl('msg').textContent = 'Loading...'; const r = await koCall(); if (r) { koShow(r); koEl('msg').textContent = 'Loaded. ' + (r.settings.enabled ? 'On for ALL users.' : 'Test accounts only.'); } }
+async function koSave() {
+  const enabled = koEl('enabled').checked;
+  if (enabled && !koWasEnabled && !confirm('Turn Personal Savings on for ALL users? Real money will move from their wallets. Continue?')) return;
+  const body = { enabled, testUserIds: koEl('testers').value.split(',').map(x => x.trim()).filter(Boolean) };
+  KO_NUM.forEach(k => body[k] = Number(koEl(k).value));
+  koEl('save').disabled = true; const r = await koCall(body); koEl('save').disabled = false;
+  if (r) { koShow(r); koEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'On for ALL users.' : 'Test accounts only.'); }
 }
 // XAMEPAY_INVESTORS_ADMIN_V1: investor opportunities
 const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status', 'maxAmount', 'minYears', 'maxYears', 'monthlyRate', 'noticeMonths', 'agreement'];
