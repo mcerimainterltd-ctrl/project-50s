@@ -884,7 +884,7 @@
         <div class="sl" id="iv-form-title">OPPORTUNITY</div>
         <div class="field"><label class="label" for="iv-title">Title</label><input id="iv-title" maxlength="80" class="input"></div>
         <div class="field"><label class="label" for="iv-provider">Who offers it</label><input id="iv-provider" maxlength="120" class="input"></div>
-        <div class="field"><label class="label" for="iv-secNumber">The provider's SEC registration number</label><input id="iv-secNumber" maxlength="60" class="input"></div>
+        <div class="field" data-iv-public style="display:none"><label class="label" for="iv-secNumber">The provider's SEC registration number</label><input id="iv-secNumber" maxlength="60" class="input"></div>
         <div class="field"><label class="label" for="iv-summary">Short summary (shown in the list)</label><input id="iv-summary" maxlength="200" class="input"></div>
         <div class="field"><label class="label" for="iv-details">Details</label><textarea id="iv-details" maxlength="4000" rows="6" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
         <div class="field"><label class="label" for="iv-returns">What it may pay, as the provider states it</label><input id="iv-returns" maxlength="200" class="input"></div>
@@ -909,11 +909,12 @@
       </div>
       <div class="card">
         <div class="sl">ACCESS</div>
-        <div class="field"><label class="label" for="iv-partnerName">SEC-registered partner (shown to users)</label><input id="iv-partnerName" maxlength="120" class="input"></div>
-        <div class="field"><label class="label" for="iv-partnerSecNumber">Partner's SEC registration number</label><input id="iv-partnerSecNumber" maxlength="120" class="input"></div>
-        <div class="field"><label class="label" for="iv-testers">Test accounts (XameIDs, separated by commas)</label><input id="iv-testers" maxlength="1000" class="input"></div>
-        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="iv-enabled"> Available to ALL users</label>
+        <div class="field" data-iv-public style="display:none"><label class="label" for="iv-partnerName">SEC-registered partner (shown to users)</label><input id="iv-partnerName" maxlength="120" class="input"></div>
+        <div class="field" data-iv-public style="display:none"><label class="label" for="iv-partnerSecNumber">Partner's SEC registration number</label><input id="iv-partnerSecNumber" maxlength="120" class="input"></div>
+        <div class="field"><label class="label" for="iv-testers">Invited people (XameIDs, separated by commas)</label><input id="iv-testers" maxlength="1000" class="input"></div>
+        <div data-iv-public style="display:none"><label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="iv-enabled"> Available to ALL users</label></div>
         <button class="btn btn-primary btn-full" id="iv-save" onclick="ivSave()">Save access</button>
+        <button class="btn btn-ghost btn-full" id="iv-public-toggle" style="margin-top:12px" onclick="ivPublic(!ivPublicOpen)">Show public launch settings</button>
       </div>
     </div>
   </div>
@@ -1347,7 +1348,7 @@ async function koSave() {
 // XAMEPAY_INVESTORS_ADMIN_V1: investor opportunities
 const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status', 'maxAmount', 'minYears', 'maxYears', 'monthlyRate', 'noticeMonths', 'agreement'];
 const ivEl = id => document.getElementById('iv-' + id);
-let ivExample = null, ivItems = [], ivId = null, ivWasEnabled = false;
+let ivExample = null, ivItems = [], ivId = null, ivWasEnabled = false, ivLoaded = false, ivPublicOpen = false;
 async function ivCall(path, body) {
   const secret = ivEl('secret').value.trim();
   if (!secret) { ivEl('msg').textContent = 'Enter the admin secret first.'; return null; }
@@ -1364,14 +1365,14 @@ function ivShow(r) {
   const s = r.settings;
   ivItems = r.items; ivExample = r.example;
   ivEl('partnerName').value = s.partnerName; ivEl('partnerSecNumber').value = s.partnerSecNumber;
-  ivEl('testers').value = s.testUserIds.join(', '); ivEl('enabled').checked = ivWasEnabled = s.enabled;
+  ivEl('testers').value = s.testUserIds.join(', '); ivEl('enabled').checked = ivWasEnabled = s.enabled; ivLoaded = true; if (s.enabled) ivPublic(true);
   ivEl('list').textContent = '';
   if (!ivItems.length) ivEl('list').appendChild(ivNode('p', 'Nothing here yet.', 'color:#9CA3AF;font-size:14px;margin-bottom:12px'));
   ivItems.forEach(function (x) {
     const d = ivNode('div', '', 'border-bottom:1px solid #1F2937;padding-bottom:12px;margin-bottom:12px');
     d.appendChild(ivNode('div', (x.pinned ? '⭐ ' : '') + x.title, 'font-weight:600'));
     d.appendChild(ivNode('div', (x.expired ? 'Closed (date passed)' : x.status.charAt(0).toUpperCase() + x.status.slice(1)) + ' · ' + x.people + ' interested · ' + fdNaira(x.total), 'font-size:13px;color:#9CA3AF;margin:4px 0'));
-    if (x.status === 'published' && !x.secNumber) d.appendChild(ivNode('div', 'No SEC number: only test accounts can see this.', 'font-size:13px;color:#FBBF24;margin-bottom:4px'));
+    if (x.status === 'published' && !x.secNumber) d.appendChild(ivNode('div', 'Private: only invited people can see this.', 'font-size:13px;color:#FBBF24;margin-bottom:4px'));
     const row = ivNode('div', '', 'display:flex;gap:8px;margin-top:8px');
     row.appendChild(ivButton('Edit', function () { ivEdit(x.id); }));
     row.appendChild(ivButton('Interested people', function () { ivPeople(x.id); }));
@@ -1382,7 +1383,7 @@ function ivShow(r) {
 async function ivLoad() {
   ivEl('msg').textContent = 'Loading...';
   const r = await ivCall('');
-  if (r) { ivShow(r); ivEl('msg').textContent = 'Loaded. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); }
+  if (r) { ivShow(r); ivEl('msg').textContent = 'Loaded. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to invited people only.'); }
 }
 function ivEdit(id) {
   const x = (id === 'example' && ivExample) || ivItems.find(function (i) { return i.id === id; }) || { risk: 'High', status: 'draft', minAmount: '' };
@@ -1418,14 +1419,37 @@ async function ivPeople(id) {
   ivEl('people').appendChild(ivNode('p', 'Tick a person once you have contacted them.', 'color:#9CA3AF;font-size:13px;margin-top:8px'));
   ivEl('people-card').classList.remove('hidden'); ivEl('people-card').scrollIntoView({ block: 'start' });
 }
+// XAMEPAY_INVEST_PRIVATE_V1: public launch settings stay hidden until needed. The server still enforces them.
+function ivPublic(open) {
+  ivPublicOpen = open;
+  if (!open) ivEl('enabled').checked = ivWasEnabled;
+  document.querySelectorAll('[data-iv-public]').forEach(function (e) { e.style.display = open ? '' : 'none'; });
+  ivEl('public-toggle').textContent = open ? 'Hide public launch settings' : 'Show public launch settings';
+}
+// Show a refused save in red beside the Save button.
+['fd', 'iv'].forEach(function (p) {
+  const b = document.getElementById(p + '-save'), m = document.getElementById(p + '-msg');
+  if (!b || !m) return;
+  const n = document.createElement('div'); let waiting = false;
+  n.id = p + '-save-note'; n.setAttribute('role', 'alert'); n.style.cssText = 'color:#F87171;font-size:14px;margin-top:10px';
+  b.insertAdjacentElement('afterend', n);
+  b.addEventListener('click', function () { n.textContent = ''; waiting = true; }, true);
+  new MutationObserver(function () {
+    const t = m.textContent.trim();
+    if (!waiting || !t || /^(Saving|Working)/.test(t)) return;
+    waiting = false;
+    n.textContent = /^(Saved|Load)/.test(t) ? '' : 'Not saved: ' + t;
+  }).observe(m, { childList: true, characterData: true, subtree: true });
+});
 async function ivSave() {
+  if (!ivLoaded) { ivEl('msg').textContent = 'Go to the top and tap Load first, so your saved list is not lost.'; return; }
   const enabled = ivEl('enabled').checked;
   if (enabled && !ivWasEnabled && !confirm('This shows investment offers to ALL users. Only continue if the partner is registered with the SEC and has agreed in writing. Continue?')) return;
   ivEl('save').disabled = true;
   const r = await ivCall('', { enabled: enabled, partnerName: ivEl('partnerName').value, partnerSecNumber: ivEl('partnerSecNumber').value,
     testUserIds: ivEl('testers').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) });
   ivEl('save').disabled = false;
-  if (r) { ivShow(r); ivEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to test accounts only.'); ivEl('msg').scrollIntoView({ block: 'center' }); }
+  if (r) { ivShow(r); ivEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'Shown to ALL users.' : 'Shown to invited people only.'); ivEl('msg').scrollIntoView({ block: 'center' }); }
 }
 // XAMEPAY_PIN_RESET_V1
 async function rpReset() {
