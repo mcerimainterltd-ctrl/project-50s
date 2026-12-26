@@ -17075,6 +17075,13 @@ try {
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_KOLO_V1 not loaded:', e.message); }
 
+// XAMEPAY_REQUESTS_V1: money requests with one-tap Pay (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-requests')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID, serviceFee: SERVICE_FEE,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+} catch (e) { console.error('XAMEPAY_REQUESTS_V1 not loaded:', e.message); }
+
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-funds-check')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID,
@@ -17886,6 +17893,7 @@ app.post('/api/wallet/pin/toggle', async (req, res) => {
 // Wallet money request
 app.post('/api/wallet/request', async (req, res) => {
     walletAuthAudit(req, '/api/wallet/request', req.body && req.body.fromId).catch(() => {});
+    if (app.locals.xamepayRequestCreate) return app.locals.xamepayRequestCreate(req, res); // XAMEPAY_REQUESTS_V1
     const { fromId, toId, amount, currency, note } = req.body;
     if (!fromId || !toId || !amount) return res.json({ success: false, message: 'Missing fields.' });
     try {
