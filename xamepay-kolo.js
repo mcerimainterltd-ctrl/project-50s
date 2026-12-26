@@ -162,12 +162,18 @@ module.exports = function installKolo(deps) {
                 const mn = money(b.minSweep), mx = money(b.maxSweep);
                 if (!(mn >= s.minSweep && mn <= s.maxSweep)) return fail(res, 400, 'BAD_MIN', 'Smallest auto-save must be between ' + naira(s.minSweep) + ' and ' + naira(s.maxSweep) + '.');
                 if (!(mx >= mn && mx <= s.maxSweep)) return fail(res, 400, 'BAD_MAX', 'Largest auto-save must be between ' + naira(mn) + ' and ' + naira(s.maxSweep) + '.');
-                doc.minSweep = mn; doc.maxSweep = mx; doc.sweepAmount = mn; doc.nextSweepAt = nextSweep(now, b.cadence);
+                doc.minSweep = mn; doc.maxSweep = mx; doc.sweepAmount = mn; doc.nextSweepAt = now; // due at once
             }
             if (await Kolo.countDocuments({ userId: u, status: 'active' }) >= s.maxActivePerUser)
                 return fail(res, 409, 'TOO_MANY', 'You already have ' + s.maxActivePerUser + ' active savings. Close one first.');
             const k = await Kolo.create([doc]);
-            return res.json({ success: true, kolo: view(Array.isArray(k) ? k[0] : k, now) });
+            let made = Array.isArray(k) ? k[0] : k;
+            // XAMEPAY_KOLO_FIRST_SWEEP_V1: first save now. If this fails, it stays due and the background job picks it up.
+            if (b.cadence !== 'manual') {
+                try { await sweepOne(made._id, now, s); made = (await Kolo.findOne({ _id: made._id }).lean()) || made; }
+                catch (e) { console.error('XAMEPAY_KOLO_V1 first sweep', String(made._id), e.message); }
+            }
+            return res.json({ success: true, kolo: view(made, now) });
         } catch (e) { console.error('XAMEPAY_KOLO_V1 create:', e.message); return fail(res, 500, 'ERROR', 'Could not create this savings.'); }
     });
 
@@ -245,6 +251,21 @@ module.exports = function installKolo(deps) {
     });
 
     // ---- background: sweeps and maturities ----
+    // One due sweep, in one transaction. Safe to call twice: the second call finds it no longer due.
+    async function sweepOne(id, now, s) {
+        await inTransaction(async session => {
+            const k = await Kolo.findOne({ _id: id, status: 'active' }).session(session).lean();
+            if (!k || !k.nextSweepAt || new Date(k.nextSweepAt) > now) return;
+            const w = await Wallet.findOne({ xameId: k.userId, currency: { $in: [CURRENCY, '', null] } }).session(session).lean();
+            const bal = money(w ? w.balance : 0);
+            const mn = money(k.minSweep || k.sweepAmount), mx = money(k.maxSweep || k.sweepAmount);
+            const amt = Math.min(bal, mx);
+            const r = (bal >= mn && amt >= 1) ? await doSave(session, k, amt, s, 'Kolo auto-save · ' + k.name, now) : { ok: false };
+            // Whether it saved or the balance was too low, move the clock forward so sweeps never stack.
+            await Kolo.updateOne({ _id: k._id }, { $set: {
+                nextSweepAt: nextSweep(now, k.cadence), lastSweepAt: r.ok ? now : k.lastSweepAt, updatedAt: now } }, { session });
+        });
+    }
     async function runDueOnce() {
         const now = new Date();
         const due = await Kolo.find({ status: 'active', cadence: { $ne: 'manual' }, nextSweepAt: { $ne: null, $lte: now } })
@@ -252,18 +273,7 @@ module.exports = function installKolo(deps) {
         const s = await getSettings();
         for (const base of due) {
             try {
-                await inTransaction(async session => {
-                    const k = await Kolo.findOne({ _id: base._id, status: 'active' }).session(session).lean();
-                    if (!k || !k.nextSweepAt || new Date(k.nextSweepAt) > now) return;
-                    const w = await Wallet.findOne({ xameId: k.userId, currency: { $in: [CURRENCY, '', null] } }).session(session).lean();
-                    const bal = money(w ? w.balance : 0);
-                    const mn = money(k.minSweep || k.sweepAmount), mx = money(k.maxSweep || k.sweepAmount);
-                    const amt = Math.min(bal, mx);
-                    const r = (bal >= mn && amt >= 1) ? await doSave(session, k, amt, s, 'Kolo auto-save · ' + k.name, now) : { ok: false };
-                    // Whether it saved or the balance was too low, move the clock forward so sweeps never stack.
-                    await Kolo.updateOne({ _id: k._id }, { $set: {
-                        nextSweepAt: nextSweep(now, k.cadence), lastSweepAt: r.ok ? now : k.lastSweepAt, updatedAt: now } }, { session });
-                });
+                await sweepOne(base._id, now, s);
             } catch (e) { console.error('XAMEPAY_KOLO_V1 sweep', String(base._id), e.message); }
         }
         // Auto cash-out matured locked savings.
