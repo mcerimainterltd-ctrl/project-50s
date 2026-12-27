@@ -16228,6 +16228,7 @@ app.post('/api/wallet/abroad/send', async (req, res) => {
         if (!xamepayAbroadOn() || !xamepayAbroadAllowed(userId)) return fail(403, 'ABROAD_DISABLED', 'Sending abroad is not available yet.');
         if (!userId || !(await requireWalletSessionOwner(req, res, userId))) return;
         if (!/^[A-Za-z0-9._:-]{8,100}$/.test(reference)) return fail(400, 'BAD_REFERENCE', 'A valid stable transfer reference is required.');
+        if (await xamepayPinPaused(res, userId)) return; // XAMEPAY_PIN_FORGOT_V1
         const q = fxVerifyQuote(b.token);
         if (!q || q.kind !== 'abroad' || String(q.userId) !== userId) return fail(400, 'QUOTE_INVALID', 'This quote has expired. Please request a new one.');
         const [w, u] = await Promise.all([
@@ -17091,6 +17092,21 @@ try {
         announce: data => io.emit('profile-updated', data) });
 } catch (e) { console.error('XAMEPAY_PROFILE_V1 not loaded:', e.message); }
 
+// XAMEPAY_PIN_FORGOT_V1: forgotten PIN (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-pin')({ app, mongoose, Wallet, requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        sendSms: smsClient ? (to, body) => smsClient.messages.create({ to, body, from: process.env.TWILIO_PHONE_NUMBER }) : null,
+        sendEmail: _fpResend ? async (to, subject, text) => { const r = await _fpResend.emails.send({ from: process.env.RESEND_FROM_EMAIL || 'XamePay Security <onboarding@resend.dev>', to, subject, text }); if (r && r.error) throw new Error(r.error.message || 'email failed'); } : null });
+} catch (e) { console.error('XAMEPAY_PIN_FORGOT_V1 not loaded:', e.message); }
+// Refuses a bank or overseas transfer while a recent PIN reset is still in its 24-hour wait. Returns true when it has answered.
+async function xamepayPinPaused(res, userId) {
+    if (!app.locals.xamepayPinPause) return false;
+    let why;
+    try { why = await app.locals.xamepayPinPause(userId); } catch (e) { why = 'We could not check your account. Please try again shortly.'; }
+    if (why) res.status(403).json({ success: false, code: 'PIN_RESET_PAUSE', message: why });
+    return Boolean(why);
+}
+
 // XAMEPAY_KOLO_V1: personal savings (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-kolo')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,
@@ -17728,6 +17744,7 @@ app.post('/api/wallet/p2p', async (req, res) => {
 // Send to bank account
 app.post('/api/wallet/send-bank', async (req, res) => {
     if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return;
+    if (await xamepayPinPaused(res, req.body.userId)) return; // XAMEPAY_PIN_FORGOT_V1
     const requestedAmount = Number(req.body && req.body.amount);
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
         return res.status(400).json({
@@ -17906,8 +17923,7 @@ app.post('/api/wallet/pin/toggle', async (req, res) => {
         if (!enable) {
             // Disabling PIN requires current PIN verification
             if (!wallet.transactionPin) return res.json({ success: false, message: 'No PIN set' });
-            const match = await bcrypt.compare(pin || '', wallet.transactionPin);
-            if (!match) return res.json({ success: false, message: 'Incorrect PIN' });
+            if (wallet.pinEnabled) { const c = await convertCheckPin(wallet, String(pin || '')); if (!c.ok) return res.json({ success: false, code: c.code, message: c.message }); } // XAMEPAY_PIN_FORGOT_V1: same 5-try limit
         }
         wallet.pinEnabled = enable;
         await wallet.save();
@@ -18067,6 +18083,9 @@ app.post('/api/wallet/pin/set', async (req, res) => {
     try {
         if (!(await requireWalletSessionOwner(req, res, userId))) return;
         const bcrypt = require('bcryptjs');
+        // XAMEPAY_PIN_FORGOT_V1: a PIN that is switched on is replaced only with the old PIN, a code, or an admin reset.
+        const has = await Wallet.findOne({ xameId: userId }).select('transactionPin pinEnabled').lean();
+        if (has && has.transactionPin && has.pinEnabled) return res.json({ success: false, code: 'PIN_EXISTS', message: 'You already have a PIN. Use Change PIN or Forgot PIN in Settings.' });
         const hashed = await bcrypt.hash(pin, 10);
         await Wallet.findOneAndUpdate({ xameId: userId },
             { transactionPin: hashed, pinAttempts: 0, pinLockedUntil: null },
@@ -18116,8 +18135,8 @@ app.post('/api/wallet/pin/change', async (req, res) => {
         const wallet = await Wallet.findOne({ xameId: userId });
         if (!wallet || !wallet.transactionPin)
             return res.json({ success: false, message: 'No PIN set' });
-        const match = await bcrypt.compare(oldPin, wallet.transactionPin);
-        if (!match) return res.json({ success: false, message: 'Current PIN incorrect' });
+        if (!wallet.pinEnabled) return res.json({ success: false, message: 'Turn on Transaction PIN in Settings first.' });
+        const c = await convertCheckPin(wallet, String(oldPin)); if (!c.ok) return res.json({ success: false, code: c.code, message: c.message }); // XAMEPAY_PIN_FORGOT_V1: same 5-try limit
         wallet.transactionPin = await bcrypt.hash(newPin, 10);
         wallet.pinAttempts = 0;
         wallet.pinLockedUntil = null;
@@ -18370,6 +18389,7 @@ app.post('/api/wallet/verify', async (req, res) => {
 // Flutterwave bank transfer (send to bank)
 app.post('/api/wallet/transfer', async (req, res) => {
     if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return;
+    if (await xamepayPinPaused(res, req.body.userId)) return; // XAMEPAY_PIN_FORGOT_V1
     const requestedAmount = Number(req.body && req.body.amount);
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
         return res.status(400).json({
