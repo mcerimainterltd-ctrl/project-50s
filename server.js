@@ -10379,6 +10379,8 @@ async function xameTelReconcileOnce() {
     const fx = Number(cfg.fxUsdNgn) || 1450, sipUsd = Number(cfg.sipUsdPerMin) || 0.19;
     const now = Date.now();
     const rows = await PlatformRevenue.find({ type: /^xametel_pstn/, reconciledAt: null, ts: { $lt: new Date(now - 5 * 60000), $gt: new Date(now - 3 * 86400000) } }).sort({ ts: 1 }).limit(40).lean();
+    // XAMETEL_SWEEP_FIX_V1: calls missed for over 3 days. Their real cost is recorded, but the wallet is not changed: some of that margin was already paid out.
+    rows.push(...await PlatformRevenue.find({ type: /^xametel_pstn/, reconciledAt: null, ts: { $lte: new Date(now - 3 * 86400000) } }).sort({ ts: 1 }).limit(100).lean());
     for (const r of rows) {
         try {
             const sid = String(r.txRef || '');
@@ -10395,6 +10397,7 @@ async function xameTelReconcileOnce() {
             const realMargin = Number(r.amount || 0) - realCostNgn;
             const claimed = await PlatformRevenue.findOneAndUpdate({ _id: r._id, reconciledAt: null }, { $set: { reconciledAt: new Date(), realCostUsd: Math.round(usd * 10000) / 10000, realCostNgn, realMargin } }, { new: true });
             if (!claimed) continue;
+            if (now - new Date(r.ts).getTime() >= 3 * 86400000) { await PlatformRevenue.updateOne({ _id: r._id }, { $set: { reconcileNote: 'late check, wallet not changed' } }); continue; }
             const isTest = /_test/.test(r.type);
             const creditOn = process.env.XAMETEL_PLATFORM_CREDIT === 'true';
             const credited = (!isTest && creditOn && Number(r.flwFee) > 0 && Number(r.ourMargin) > 0) ? Number(r.ourMargin) : 0;
@@ -10410,7 +10413,10 @@ async function xameTelReconcileOnce() {
                 const kind = isEco ? 'Economy' : (/_onnet/.test(r.type) ? 'on-net' : 'Standard');
                 for (const id of xtAdminAlertIds()) xtNotify(id, 'XameTel loss: a ' + kind + ' call cost about NGN ' + realCostNgn + ' but earned NGN ' + r.amount + '. Check prices in the Admin Console.').catch(() => {});
             }
-        } catch (e) { console.warn('XAMETEL_RECONCILE_V1 ' + r.txRef + ' error:', e.message); }
+        } catch (e) {
+            console.warn('XAMETEL_RECONCILE_V1 ' + r.txRef + ' error:', e.message);
+            if (e.status === 404 && now - new Date(r.ts).getTime() >= 3 * 86400000) await PlatformRevenue.updateOne({ _id: r._id, reconciledAt: null }, { $set: { reconciledAt: new Date(), reconcileNote: 'late check, call not found' } }).catch(() => {});
+        }
     }
 }
 setInterval(() => { withJobLock('xametel_reconcile', 9 * 60000, 9 * 60000, xameTelReconcileOnce).catch(() => {}); }, 10 * 60000).unref();
@@ -14737,6 +14743,24 @@ setInterval(() => { withJobLock('sweep_stuck_transfers', 4 * 60000, 4 * 60000, s
 // XAMETEL_SWEEP_V1: daily payout of the platform wallet balance to the owner's bank account.
 // Off unless XAMETEL_SWEEP_ENABLED is 'true' (live) or 'dry' (logs only). Reuses the send-bank reserve / provider / settle path.
 let _xametelSweepBusy = false;
+let _xametelSweepNote = null; // XAMETEL_SWEEP_FIX_V1: the last reason, for the logs and the admin check
+function xametelSweepSay(text) {
+    if (!_xametelSweepNote || _xametelSweepNote.text !== text) console.log('[XameTel sweep]', text);
+    _xametelSweepNote = { at: new Date(), text };
+}
+app.get('/api/admin/xametel/sweep-status', async (req, res) => {
+    if (!verifyAdminSecret(req, res)) return;
+    try {
+        const held = { type: { $regex: '^xametel_pstn(?!_test)' }, reconciledAt: null, ourMargin: { $gt: 0 } };
+        const [w, h, late, last] = await Promise.all([
+            Wallet.findOne({ xameId: PLATFORM_WALLET_ID }).select('balance').lean(),
+            PlatformRevenue.aggregate([{ $match: held }, { $group: { _id: null, s: { $sum: '$ourMargin' }, n: { $sum: 1 } } }]),
+            PlatformRevenue.aggregate([{ $match: { reconcileNote: /^late check/ } }, { $group: { _id: '$reconcileNote', n: { $sum: 1 }, assumed: { $sum: '$ourMargin' }, real: { $sum: '$realMargin' } } }]),
+            WalletTransferLedger.find({ userId: PLATFORM_WALLET_ID, reference: /^xametel-sweep-/ }).sort({ createdAt: -1 }).limit(5).select('reference status principal fee').lean()]);
+        return res.json({ success: true, mode: String(process.env.XAMETEL_SWEEP_ENABLED || 'off'), min: process.env.XAMETEL_SWEEP_MIN || '5000 (default)', max: process.env.XAMETEL_SWEEP_MAX || '50000 (default)', keep: process.env.XAMETEL_SWEEP_KEEP || '0',
+            balance: (w && w.balance) || 0, heldBack: (h[0] && h[0].s) || 0, heldCalls: (h[0] && h[0].n) || 0, lateChecked: late, lastCheck: _xametelSweepNote, payouts: last });
+    } catch (e) { return res.status(500).json({ success: false, message: e.message }); }
+});
 function xametelSweepFee(a) { return a <= 5000 ? 10 : (a <= 50000 ? 25 : 50); }
 async function xametelSweepOnce() {
     const mode = String(process.env.XAMETEL_SWEEP_ENABLED || '').toLowerCase();
@@ -14746,7 +14770,7 @@ async function xametelSweepOnce() {
         const bank = String(process.env.XAMETEL_SWEEP_BANK_CODE || '').trim();
         const acct = String(process.env.XAMETEL_SWEEP_ACCOUNT_NUMBER || '').trim();
         const name = String(process.env.XAMETEL_SWEEP_ACCOUNT_NAME || '').trim();
-        if (!FLW_SECRET || !/^\d{3,6}$/.test(bank) || !/^\d{10}$/.test(acct) || !name) { console.warn('[XameTel sweep] bank settings missing or invalid, skipping'); return; }
+        if (!FLW_SECRET || !/^\d{3,6}$/.test(bank) || !/^\d{10}$/.test(acct) || !name) { xametelSweepSay('Bank settings missing or invalid, skipping.'); return; }
         const min = Math.max(1000, parseInt(process.env.XAMETEL_SWEEP_MIN || '5000', 10) || 5000);
         const max = Math.max(min, parseInt(process.env.XAMETEL_SWEEP_MAX || '50000', 10) || 50000);
         const keep = Math.max(0, parseInt(process.env.XAMETEL_SWEEP_KEEP || '0', 10) || 0);
@@ -14758,13 +14782,13 @@ async function xametelSweepOnce() {
         const pending = Math.ceil((pendAgg[0] && pendAgg[0].s) || 0);
         const avail = Math.floor(Number(w.balance || 0)) - keep - pending;
         const amount = Math.floor(Math.min(max, avail - xametelSweepFee(Math.min(max, avail))));
-        if (!(amount >= min)) return;
+        if (!(amount >= min)) { xametelSweepSay('Waiting: NGN ' + Math.max(0, avail) + ' free of NGN ' + (min + xametelSweepFee(min)) + ' needed, NGN ' + pending + ' held for call checks.'); return; }
         const fee = xametelSweepFee(amount);
         if (mode === 'dry') { console.log('[XameTel sweep] DRY RUN: would pay out', amount, 'NGN, fee', fee, ', wallet balance', Math.floor(Number(w.balance || 0)), ', reference', reference); return; }
         const requestFingerprint = require('crypto').createHash('sha256').update(JSON.stringify([bank, acct, amount, 'NGN', fee, name, 'xametel-sweep'])).digest('hex');
         const reservation = await reserveWalletTransfer({ userId: PLATFORM_WALLET_ID, reference, requestFingerprint, principal: amount, fee, totalDebit: amount + fee, currency: 'NGN', accountBank: bank, accountNumber: acct, recipientName: name, label: 'XameTel margin payout' });
         if (!reservation.created) return;
-        console.log('[XameTel sweep] reserved', amount, 'NGN', reference);
+        xametelSweepSay('Paying out NGN ' + amount + ' (' + reference + ').');
         const r = await fetch('https://api.flutterwave.com/v3/transfers', {
             method: 'POST', signal: AbortSignal.timeout(20000),
             headers: { Authorization: `Bearer ${FLW_SECRET}`, 'Content-Type': 'application/json' },
@@ -14777,6 +14801,7 @@ async function xametelSweepOnce() {
             console.log('[XameTel sweep] accepted by provider', providerId);
             return;
         }
+        xametelSweepSay('Provider refused: ' + String((data && data.message) || r.status).slice(0, 150));
         console.error('[XameTel sweep] provider reply', r.status, data && data.status, String((data && data.message) || '').slice(0, 200));
         if ((r.status === 400 || r.status === 422) && data && data.status === 'error' && !(data.data && data.data.id) && !/reference|duplicate|exist/i.test(String(data.message || ''))) {
             const fin = await finalizeWalletTransfer(PLATFORM_WALLET_ID, reference, 'refunded');
@@ -14785,7 +14810,7 @@ async function xametelSweepOnce() {
         }
         await transitionWalletTransfer(PLATFORM_WALLET_ID, reference, ['reserved', 'submitted'], { status: 'unknown' });
     } catch (e) {
-        console.error('[XameTel sweep] failed:', e.message);
+        xametelSweepSay('Failed: ' + e.message);
     } finally { _xametelSweepBusy = false; }
 }
 setInterval(() => { withJobLock('xametel_sweep', 25 * 60000, 25 * 60000, xametelSweepOnce).catch(() => {}); }, 30 * 60 * 1000).unref(); // JOB_LOCK_V1
