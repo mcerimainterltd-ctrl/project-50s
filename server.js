@@ -20590,7 +20590,7 @@ const RewardWithdrawal = mongoose.model('RewardWithdrawal', rewardWithdrawalSche
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const COIN_RATE         = 0.1;  // 1 coin = ₦0.10 → 1000 coins = ₦100
-const MIN_WITHDRAWAL    = 10000; // 10,000 coins = ₦1,000
+const MIN_WITHDRAWAL    = Math.max(100, parseInt(process.env.REWARDS_MIN_COINS, 10) || 1000); // XAMEPAY_REWARDS_MIN_V1: 1,000 coins = ₦100
 const MAX_CALL_MINS_DAY = 60;
 const COINS_PER_MIN     = 2;
 
@@ -20647,7 +20647,7 @@ app.get('/api/rewards/:userId', async (req, res) => {
             account = await RewardAccount.create({ userId, referralCode: code });
         }
         const txs = await RewardTransaction.find({ userId }).sort({ ts: -1 }).limit(50);
-        res.json({ success: true, account, transactions: txs });
+        res.json({ success: true, account, transactions: txs, minWithdrawal: MIN_WITHDRAWAL });
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 

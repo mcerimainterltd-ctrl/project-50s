@@ -46,7 +46,7 @@ module.exports = function installRewards(deps) {
                 if (e.low) await warn('short', userId + ' could not withdraw ' + naira(amount) + ' of rewards because the Rewards account (' + rewardsWalletId + ') is too low. Please add money to it.');
                 throw e;
             } finally { await session.endSession(); }
-            if (left < money(minCoins * coinRate)) await warn('low', 'The Rewards account (' + rewardsWalletId + ') has only ' + naira(left) + ' left. Add money so users can withdraw their coins.');
+            if (left < Math.max(1000, money(minCoins * coinRate))) await warn('low', 'The Rewards account (' + rewardsWalletId + ') has only ' + naira(left) + ' left. Add money so users can withdraw their coins.');
             return res.json({ success: true, amount, message: naira(amount) + ' credited to your XamePay wallet' });
         } catch (e) {
             if (e.say) return res.json({ success: false, message: e.say });
