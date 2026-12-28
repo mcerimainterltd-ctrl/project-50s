@@ -20792,7 +20792,7 @@ app.post(['/api/rewards/invite-active', '/api/rewards/invite-first-call'], (req,
 try {
     require('./xamepay-rewards')({ app, mongoose, Wallet, getWallet, RewardAccount, RewardTransaction, RewardWithdrawal, creditCoins,
         rewardsWalletId: process.env.REWARDS_WALLET_ID || '058529760516', coinRate: COIN_RATE, minCoins: MIN_WITHDRAWAL,
-        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a), staffIds: xtAdminAlertIds });
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a), staffIds: xtAdminAlertIds, withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_REWARDS_PAID_V1 not loaded:', e.message); }
 
 

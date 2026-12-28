@@ -7,7 +7,7 @@ const money = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const naira = n => '₦' + Number(n).toLocaleString('en-NG', { maximumFractionDigits: 2 });
 
 module.exports = function installRewards(deps) {
-    const { app, mongoose, Wallet, getWallet, RewardAccount, RewardTransaction, RewardWithdrawal, creditCoins, rewardsWalletId, coinRate, minCoins, requireWalletSessionOwner, staffIds } = deps;
+    const { app, mongoose, Wallet, getWallet, RewardAccount, RewardTransaction, RewardWithdrawal, creditCoins, rewardsWalletId, coinRate, minCoins, requireWalletSessionOwner, staffIds, withJobLock } = deps;
     const stop = message => Object.assign(new Error(message), { say: message });
     async function warn(key, body) {
         try {
@@ -17,6 +17,31 @@ module.exports = function installRewards(deps) {
         }
         catch (e) { console.error('XAMEPAY_REWARDS_PAID_V1 alert:', e.message); }
     }
+
+    // XAMEPAY_REWARDS_BACK_V1: users who were refused are told, oldest first, once the Rewards wallet can cover them.
+    const Waiting = mongoose.model('XamePayRewardWait', new mongoose.Schema({ userId: { type: String, required: true, unique: true }, since: Date, notifiedAt: { type: Date, default: null } }, { versionKey: false }));
+    async function tellWaiting(at) {
+        const now = at || new Date(), list = await Waiting.find({}).sort({ since: 1 }).limit(500).lean();
+        if (!list.length || !app.locals.xamepayNotify) return 0;
+        const w = await Wallet.findOne({ xameId: rewardsWalletId, currency: NAIRA }).select('balance').lean();
+        let room = (w && w.balance) || 0, told = 0;
+        const due = [];
+        for (const x of list) {
+            const a = await RewardAccount.findOne({ userId: x.userId }).select('coinBalance').lean(), coins = (a && a.coinBalance) || 0;
+            if (coins < minCoins || (x.notifiedAt && now - new Date(x.notifiedAt) > 24 * 60 * MIN)) { await Waiting.deleteOne({ userId: x.userId, since: x.since }); continue; }
+            if (x.notifiedAt) room -= money(coins * coinRate); // told already: their money is kept in mind for a day
+            else due.push({ ...x, amount: money(coins * coinRate) });
+        }
+        for (const x of due) {
+            if (x.amount > room) continue;
+            room -= x.amount;
+            await app.locals.xamepayNotify([{ userId: x.userId, key: 'rewards:back:' + x.userId + ':' + new Date(x.since).getTime(), title: 'Your rewards are ready', body: 'You can withdraw your XameCoins now, worth ' + naira(x.amount) + '. Open XamePay, then Rewards, and tap Withdraw.' }]);
+            await Waiting.updateOne({ userId: x.userId, since: x.since }, { $set: { notifiedAt: now } });
+            told++;
+        }
+        return told;
+    }
+    setInterval(() => withJobLock('xamepay_rewards_back', 9 * MIN, 4 * MIN, () => tellWaiting()).catch(e => console.error('XAMEPAY_REWARDS_BACK_V1:', e.message)), 5 * MIN).unref();
 
     app.post('/api/rewards/withdraw', async (req, res) => {
         const b = req.body || {}, userId = String(b.userId || '').trim(), coins = Number(b.coins);
@@ -36,16 +61,18 @@ module.exports = function installRewards(deps) {
                     // Read after the coins are taken, so two taps at once are handled one after the other.
                     if (await RewardWithdrawal.findOne({ userId, coins, ts: { $gte: new Date(now.getTime() - MIN) } }).session(session).lean()) throw stop('You have just withdrawn this amount. Check your wallet, or wait a minute to withdraw again.');
                     const paid = await Wallet.findOneAndUpdate({ xameId: rewardsWalletId, currency: NAIRA, balance: { $gte: amount } }, entry('debit', 'Rewards paid to ' + userId), { new: true, session });
-                    if (!paid) throw Object.assign(stop('Rewards are being topped up. Your coins are safe. Please try again later.'), { low: true });
+                    if (!paid) throw Object.assign(stop('Rewards are being topped up. Your coins are safe. We will notify you when you can withdraw.'), { low: true });
                     if (!(await Wallet.findOneAndUpdate({ xameId: userId, currency: NAIRA }, entry('credit', 'XameCoins withdrawal'), { new: true, session }))) throw stop('Rewards can only be paid into a naira wallet.');
                     await RewardTransaction.create([{ userId, type: 'withdrawal', coins: -coins, description: 'Withdrawal · ' + naira(amount), referenceId: ref, ts: now }], { session });
                     await RewardWithdrawal.create([{ userId, coins, amount, status: 'completed', ts: now }], { session });
                     left = money(paid.balance);
                 });
             } catch (e) {
+                if (e.low) await Waiting.updateOne({ userId }, { $set: { since: now, notifiedAt: null } }, { upsert: true }).catch(x => console.error('XAMEPAY_REWARDS_BACK_V1:', x.message));
                 if (e.low) await warn('short', userId + ' could not withdraw ' + naira(amount) + ' of rewards because the Rewards account (' + rewardsWalletId + ') is too low. Please add money to it.');
                 throw e;
             } finally { await session.endSession(); }
+            await Waiting.deleteOne({ userId }).catch(() => {});
             if (left < Math.max(1000, money(minCoins * coinRate))) await warn('low', 'The Rewards account (' + rewardsWalletId + ') has only ' + naira(left) + ' left. Add money so users can withdraw their coins.');
             return res.json({ success: true, amount, message: naira(amount) + ' credited to your XamePay wallet' });
         } catch (e) {
@@ -68,4 +95,5 @@ module.exports = function installRewards(deps) {
         } catch (e) { console.error('XAMEPAY_REWARDS_PAID_V1 send:', e.message); return res.status(500).json({ success: false }); }
     });
     console.log('XAMEPAY_REWARDS_PAID_V1 ready');
+    return { tellWaiting };
 };
