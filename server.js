@@ -6468,6 +6468,7 @@ app.post('/api/get-user-name', async (req, res) => {
     }
 });
 
+const { publicUser } = require('./xamepage-user-admin');
 app.post('/api/search-user', async (req, res) => {
     const { xameId } = req.body;
     if (!xameId?.trim()) return res.status(400).json({ success: false, message: 'Search query required.' });
@@ -6476,10 +6477,10 @@ app.post('/api/search-user', async (req, res) => {
         // Try exact xameId first
         let user = await User.findOne({ xameId: q });
         if (user) {
-            return res.json({ success: true, user: mapUser(user), users: null });
+            return res.json({ success: true, user: publicUser(user, onlineUsers.has(user.xameId)), users: null }); // XAMEPAGE_USER_DETAILS_V1: public details only
         }
         // Fall back to name search (first, last, preferred)
-        const nameRegex = new RegExp(q, 'i');
+        const nameRegex = new RegExp(q.slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         const users = await User.find({
             $or: [
                 { firstName: nameRegex },
@@ -6487,8 +6488,8 @@ app.post('/api/search-user', async (req, res) => {
                 { preferredName: nameRegex },
             ]
         }).limit(20).lean();
-        if (users.length === 1) return res.json({ success: true, user: mapUser(users[0]), users: null });
-        if (users.length > 1) return res.json({ success: true, user: null, users: users.map(mapUser) });
+        if (users.length === 1) return res.json({ success: true, user: publicUser(users[0], onlineUsers.has(users[0].xameId)), users: null });
+        if (users.length > 1) return res.json({ success: true, user: null, users: users.map(u => publicUser(u, onlineUsers.has(u.xameId))) });
         return res.status(404).json({ success: false, message: 'No user found.' });
     } catch (err) {
         res.status(500).json({ success: false, message: 'Server error.' });
@@ -19871,6 +19872,11 @@ const adminConsoleAuth = basicAuth({
     challenge: true,
     realm: 'XamePage Admin',
 });
+// XAMEPAGE_USER_DETAILS_V1: user search and name or date of birth correction in the Admin Console (own file). A problem in that file cannot stop these routes' neighbours.
+try {
+    require('./xamepage-user-admin')({ app, User, Wallet, AdminLog: XameTelAdminLog, mongoose, consoleAuth: adminConsoleAuth, isOnline: id => onlineUsers.has(id),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), adminLog: (...a) => xtAdminLog(...a) });
+} catch (e) { console.error('XAMEPAGE_USER_DETAILS_V1 not loaded:', e.message); }
 
 
 // ── Legal & Support Pages ─────────────────────────────────────────────────────

@@ -296,6 +296,19 @@
         <input type="password" id="admin-secret" class="input mono" placeholder="Paste ADMIN_SECRET from Render environment">
       </div>
 
+      <!-- XAMEPAGE_USER_DETAILS_V1 -->
+      <div class="card">
+        <div class="sl">CORRECT NAME OR DATE OF BIRTH</div>
+        <div class="field"><label class="label" for="ud-first">First name</label><input id="ud-first" class="input" maxlength="40" autocomplete="off"></div>
+        <div class="field"><label class="label" for="ud-last">Last name</label><input id="ud-last" class="input" maxlength="40" autocomplete="off"></div>
+        <div class="field"><label class="label" for="ud-dob">Date of birth</label><input id="ud-dob" type="date" min="1900-01-01" class="input"></div>
+        <div class="field"><label class="label" for="ud-reason">Reason (kept in the record)</label><input id="ud-reason" class="input" maxlength="200" autocomplete="off" placeholder="For example: user asked, saw ID"></div>
+        <p id="ud-bank" class="hidden" style="font-size:13px;color:#F59E0B;line-height:1.6;margin-bottom:12px"></p>
+        <button class="btn btn-primary btn-full" id="ud-save" onclick="saveUserDetails()">Save correction</button>
+        <div id="ud-msg" role="status" style="margin-top:10px;font-size:13px;line-height:1.6"></div>
+        <div id="ud-past" style="margin-top:10px;font-size:12px;color:#9CA3AF;line-height:1.7"></div>
+      </div>
+
       <!-- Reset password -->
       <div class="card">
         <div class="sl">RESET USER PASSWORD</div>
@@ -1840,7 +1853,7 @@ async function searchUser() {
   err.classList.add('hidden');
   document.getElementById('user-panel').classList.add('hidden');
 
-  const r = await api('POST', '/api/search-user', {xameId});
+  const r = await api('POST', '/api/admin/user-search', {xameId});
   btn.disabled = false; btn.textContent = 'Search';
 
   // Remove any previous multi-result list
@@ -1892,6 +1905,7 @@ async function searchUser() {
 }
 
 function renderUserPanel(u) {
+  showUserDetails(u);
   // Avatar
   const av = document.getElementById('user-avatar');
   if (u.profilePic) av.innerHTML = `<img src="${u.profilePic}" alt="">`;
@@ -1964,6 +1978,28 @@ async function resetPassword() {
     : `<span class="error-msg">${r.message}</span>`;
   addLog(r.success, r.success ? `✓ Password reset: ${currentUser.xameId}` : r.message);
   if (r.success) document.getElementById('new-password').value = '';
+}
+
+// XAMEPAGE_USER_DETAILS_V1: correct a real name or date of birth
+const udEl = id => document.getElementById('ud-' + id);
+function showUserDetails(u) {
+  udEl('first').value = u.firstName || ''; udEl('last').value = u.lastName || ''; udEl('dob').value = u.dob || ''; udEl('reason').value = ''; udEl('msg').textContent = '';
+  udEl('bank').classList.toggle('hidden', !u.bank);
+  if (u.bank) udEl('bank').textContent = '⚠️ XamePay bank account ending ' + u.bank.last4 + ' (' + u.bank.bank + ') is in the name "' + u.bank.name + '". Changing the name here does not change it at the bank.';
+  const names = { firstName: 'first name', lastName: 'last name', dob: 'date of birth' }, box = udEl('past'); box.textContent = '';
+  (u.corrections || []).forEach(c => { const n = document.createElement('div'); n.textContent = new Date(c.at).toLocaleDateString('en-GB') + ', ' + c.by + ': ' + Object.keys(c.after || {}).map(k => names[k] + ' ' + c.before[k] + ' → ' + c.after[k]).join(', ') + ' (' + c.reason + ')'; box.appendChild(n); });
+}
+async function saveUserDetails(bankSeen) {
+  const secret = document.getElementById('admin-secret').value, say = (ok, t) => { udEl('msg').textContent = t; udEl('msg').style.color = ok ? '#10B981' : '#EF4444'; };
+  if (!currentUser) return; if (!secret) return say(false, 'Enter the admin secret above first.');
+  const first = udEl('first').value.trim(), last = udEl('last').value.trim(), dob = udEl('dob').value, id = currentUser.xameId;
+  if (bankSeen !== true && !confirm('Save for ' + id + '?\n\nName: ' + first + ' ' + last + '\nDate of birth: ' + dob)) return;
+  udEl('save').disabled = true;
+  const r = await api('POST', '/api/admin/user-details', { secret, xameId: id, firstName: first, lastName: last, dob, reason: udEl('reason').value.trim(), bankSeen: bankSeen === true });
+  udEl('save').disabled = false;
+  if (r.needsBank) return confirm(r.message + '\n\nChange the name anyway?') ? saveUserDetails(true) : say(false, 'Not changed.');
+  if (r.success) { currentUser = r.user; renderUserPanel(r.user); }
+  say(r.success, r.message || 'Failed.'); addLog(Boolean(r.success), r.success ? '✓ Details corrected: ' + id : 'Correction failed: ' + id);
 }
 
 // ── Kill Sessions ─────────────────────────────────────────────────────────────
