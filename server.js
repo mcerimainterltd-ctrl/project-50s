@@ -2121,6 +2121,7 @@ const userSchema = new mongoose.Schema({
     referralCode:       { type: String, default: '' },
     hidePreferredName:  { type: Boolean, default: false },
     hideProfilePicture: { type: Boolean, default: false },
+    profileSigned:      { type: Boolean, default: false }, // XAMEPAGE_PROFILE_OWNER_V1
     contacts:           [contactSchema],
     blockedUsers:       { type: [String], default: [] },
     contactRequests:    [{
@@ -6772,8 +6773,19 @@ app.post('/api/upload-file', memoryUpload.single('file'), async (req, res) => {
 app.post('/api/update-profile', memoryUpload.single('profilePic'), async (req, res) => {
     const { userId, preferredName, removeProfilePic, hidePreferredName, hideProfilePicture } = req.body;
     try {
-        const user = await User.findOne({ xameId: userId });
+        const user = await User.findOne({ xameId: String(userId || '') });
         if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+        // XAMEPAGE_PROFILE_OWNER_V1: only the owner may save. App builds before 2054 send no sign-in key, so those are still accepted
+        // until this user has saved once from a newer build, or XAMEPAGE_PROFILE_LOCK=true is set on Render.
+        if (getSessionToken(req)) {
+            const me = await getAuthenticatedUserFromSession(req);
+            if (!me) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+            if (me.xameId !== user.xameId) return res.status(403).json({ success: false, message: 'You can only change your own profile.' });
+            user.profileSigned = true;
+        } else if (user.profileSigned || process.env.XAMEPAGE_PROFILE_LOCK === 'true') {
+            console.warn('XAMEPAGE_PROFILE_OWNER_V1 refused an unsigned change for ' + user.xameId);
+            return res.status(401).json({ success: false, message: 'Please update XamePage to change your profile.' });
+        } else console.log('XAMEPAGE_PROFILE_OWNER_V1 unsigned change from an older app: ' + user.xameId);
 
         if (preferredName  !== undefined) user.preferredName      = preferredName;
         if (hidePreferredName  !== undefined) user.hidePreferredName  = hidePreferredName  === 'true';
@@ -16886,6 +16898,7 @@ app.get('/api/wallet/pubkey', (req, res) => {
 
 // Admin: reset virtualAccount.accountName so it gets rebuilt with correct real-name logic
 app.post('/api/wallet/reset-account-name', async (req, res) => {
+    if (!verifyAdminSecret(req, res)) return; // XAMEPAGE_PROFILE_OWNER_V1: staff only
     try {
         const { userId, all } = req.body;
         if (all === true) {
