@@ -16846,10 +16846,7 @@ async function awardCoins(userId, coins, type, description) {
         if (!account) return;
         const mult = multiplier[account.tier] || 1;
         const earned = Math.round(coins * mult);
-        account.coinBalance  = (account.coinBalance  || 0) + earned;
-        account.totalEarned  = (account.totalEarned  || 0) + earned;
-        account.tier         = getTier(account.activeReferrals || 0);
-        await account.save();
+        await RewardAccount.updateOne({ userId }, { $inc: { coinBalance: earned, totalEarned: earned }, $set: { tier: getTier(account.activeReferrals || 0) } }); // XAMEPAY_REWARDS_PAID_V1
         await RewardTransaction.create({ userId, type, coins: earned, description });
     } catch (err) { console.error('awardCoins error:', err.message); }
 }
@@ -20608,14 +20605,12 @@ function getTier(activeReferrals) {
 // ── Helper: credit coins ──────────────────────────────────────────────────────
 async function creditCoins(userId, coins, type, description, referenceId = '') {
     const multiplier = { bronze: 1, silver: 1.5, gold: 2, diamond: 3 };
-    let account = await RewardAccount.findOne({ userId });
+    const account = await RewardAccount.findOne({ userId }).lean();
     if (!account) return;
     const tierMult  = multiplier[account.tier] || 1;
     const earned    = Math.round(coins * tierMult);
-    account.coinBalance  += earned;
-    account.totalEarned  += earned;
-    account.tier          = getTier(account.activeReferrals);
-    await account.save();
+    // XAMEPAY_REWARDS_PAID_V1: added in one database step, so coins being withdrawn at the same moment cannot come back
+    await RewardAccount.updateOne({ userId }, { $inc: { coinBalance: earned, totalEarned: earned }, $set: { tier: getTier(account.activeReferrals) } });
     await RewardTransaction.create({ userId, type, coins: earned, description, referenceId });
     return earned;
 }
@@ -20733,15 +20728,6 @@ app.post('/api/rewards/message', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// ── POST /api/rewards/wallet-send ── wallet payment sent ─────────────────────
-app.post('/api/rewards/wallet-send', async (req, res) => {
-    try {
-        const { userId } = req.body;
-        const coins = await creditCoins(userId, 10, 'wallet_send', 'Wallet payment sent');
-        res.json({ success: true, coins });
-    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-});
-
 // ── GET /api/rewards/referral/:code ── resolve referral code ─────────────────
 app.get('/api/rewards/referral/:code', async (req, res) => {
     try {
@@ -20766,11 +20752,15 @@ app.post('/api/rewards/register-referral', async (req, res) => {
             }
         }
         if (!referrerAccount) return res.json({ success: false });
+        // XAMEPAY_REWARDS_PAID_V1: only a real account opened in the last 7 days counts, and only once
+        const newUser = await User.findOne({ xameId: String(newUserId || '') }).select('_id').lean();
+        if (!newUser || newUserId === referrerAccount.userId || Date.now() - newUser._id.getTimestamp().getTime() > 7 * 86400000 ||
+            await RewardAccount.findOne({ userId: newUserId, referredBy: { $nin: ['', null] } }).lean()) return res.json({ success: false });
 
         // Create new user reward account
         const code = newUserId + '-' + Math.random().toString(36).substring(2, 8).toUpperCase();
         await RewardAccount.findOneAndUpdate({ userId: newUserId },
-            { userId: newUserId, referralCode: code, referredBy: referrerAccount.userId },
+            { $set: { referredBy: referrerAccount.userId }, $setOnInsert: { referralCode: code } },
             { upsert: true, new: true });
 
         // Credit referrer
@@ -20795,59 +20785,15 @@ app.post('/api/rewards/register-referral', async (req, res) => {
     } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 });
 
-// ── POST /api/rewards/invite-active ── credit referrer when invite is 30-day active ──
-app.post('/api/rewards/invite-active', async (req, res) => {
-    try {
-        const { userId } = req.body; // the new user who is now 30 days active
-        const account = await RewardAccount.findOne({ userId });
-        if (!account || !account.referredBy) return res.json({ success: false });
-        const alreadyAwarded = await RewardTransaction.findOne({
-            userId: account.referredBy, type: 'invite_active', referenceId: userId });
-        if (alreadyAwarded) return res.json({ success: false });
-        await creditCoins(account.referredBy, 200, 'invite_active',
-            `Referral active for 30 days`, userId);
-        res.json({ success: true });
-    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-});
+// XAMEPAY_REWARDS_PAID_V1: the server gives the 30-day and first-call coins itself, so these no longer accept claims
+app.post(['/api/rewards/invite-active', '/api/rewards/invite-first-call'], (req, res) => res.json({ success: false }));
 
-// ── POST /api/rewards/invite-first-call ── credit referrer on invite's first call ──
-app.post('/api/rewards/invite-first-call', async (req, res) => {
-    try {
-        const { userId } = req.body;
-        const account = await RewardAccount.findOne({ userId });
-        if (!account || !account.referredBy) return res.json({ success: false });
-        const alreadyAwarded = await RewardTransaction.findOne({
-            userId: account.referredBy, type: 'invite_first_call', referenceId: userId });
-        if (alreadyAwarded) return res.json({ success: false });
-        await creditCoins(account.referredBy, 100, 'invite_first_call',
-            `Referral made their first call`, userId);
-        res.json({ success: true });
-    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-});
-
-// ── POST /api/rewards/withdraw ── withdraw coins to XamePay ──────────────────
-app.post('/api/rewards/withdraw', async (req, res) => {
-    try {
-        const { userId, coins } = req.body;
-        if (!userId || !coins) return res.json({ success: false, message: 'Missing fields' });
-        if (coins < MIN_WITHDRAWAL) return res.json({ success: false,
-            message: `Minimum withdrawal is ${MIN_WITHDRAWAL} coins` });
-        const account = await RewardAccount.findOne({ userId });
-        if (!account) return res.json({ success: false, message: 'Account not found' });
-        if (account.coinBalance < coins) return res.json({ success: false, message: 'Insufficient coins' });
-        const amount = Math.round(coins * COIN_RATE * 100) / 100;
-        account.coinBalance    -= coins;
-        account.totalWithdrawn += coins;
-        await account.save();
-        await RewardTransaction.create({ userId, type: 'withdrawal',
-            coins: -coins, description: `Withdrawal · ₦${amount}` });
-        await RewardWithdrawal.create({ userId, coins, amount, status: 'pending' });
-        // Credit XamePay wallet
-        await creditWallet(userId, amount, 'XameCoins withdrawal', '🪙', 'reward-' + Date.now());
-        res.json({ success: true, amount, message: `₦${amount} credited to your XamePay wallet` });
-    } catch (err) { res.status(500).json({ success: false, message: err.message }); }
-});
-
+// XAMEPAY_REWARDS_PAID_V1: coin withdrawals and coins for sending money (own file).
+try {
+    require('./xamepay-rewards')({ app, mongoose, Wallet, getWallet, RewardAccount, RewardTransaction, RewardWithdrawal, creditCoins,
+        rewardsWalletId: process.env.REWARDS_WALLET_ID || '058529760516', coinRate: COIN_RATE, minCoins: MIN_WITHDRAWAL,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a), staffIds: xtAdminAlertIds });
+} catch (e) { console.error('XAMEPAY_REWARDS_PAID_V1 not loaded:', e.message); }
 
 
 
