@@ -17112,6 +17112,21 @@ async function xamepayPinPaused(res, userId) {
     return Boolean(why);
 }
 
+// XAMEPAGE_BIRTHDAYS_V1: birthday SMS and email cards (own file). A problem in that file cannot stop the server from starting.
+try {
+    const bdFrom = String(process.env.RESEND_FROM_EMAIL || ''), bdAddr = (/<([^<>]+)>/.exec(bdFrom) || [])[1] || bdFrom.trim();
+    require('./xamepage-birthdays')({ app, mongoose, User, linkSecret: () => process.env.ADMIN_SECRET, emailFromReady: bdAddr.includes('@'),
+        sendSms: smsClient ? (to, body) => smsClient.messages.create({ to, body, from: process.env.TWILIO_PHONE_NUMBER }) : null,
+        sendEmail: _fpResend && bdAddr.includes('@') ? async (mail, key) => {
+            const r = await _fpResend.emails.send({ from: 'XamePage <' + bdAddr + '>', ...mail }, { idempotencyKey: key });
+            if (r && r.error) throw Object.assign(new Error(r.error.message || 'email failed'), { name: r.error.name, statusCode: r.error.statusCode });
+        } : null,
+        upload: (bytes, name) => uploadToImageKit(bytes, name, 'birthdays'),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), adminLog: (...a) => xtAdminLog(...a),
+        alertStaff: text => { for (const id of xtAdminAlertIds()) xtNotify(id, text).catch(() => {}); },
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAGE_BIRTHDAYS_V1 not loaded:', e.message); }
+
 // XAMEPAY_KOLO_V1: personal savings (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-kolo')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,

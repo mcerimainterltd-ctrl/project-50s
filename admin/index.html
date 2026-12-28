@@ -260,6 +260,7 @@
     <button class="tab" onclick="switchTab('settlement',this)" id="settlement-tab">🏛️ Settlement</button>
     <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
     <button class="tab" onclick="switchTab('kolo',this)" id="kolo-tab">🐷 Kolo</button>
+    <button class="tab" onclick="switchTab('birthdays',this)" id="birthdays-tab">🎂 Birthdays</button>
   </div>
 
   <!-- USERS TAB -->
@@ -856,6 +857,53 @@
     </div>
   </div>
   <!-- XAMEPAY_KOLO_ADMIN_V1 -->
+  <!-- XAMEPAGE_BIRTHDAYS_ADMIN_V1 -->
+  <div id="tab-birthdays" class="content hidden">
+    <div class="card">
+      <div class="sl">BIRTHDAY GREETINGS</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">On each user's birthday the server sends one SMS to their OTP phone and one animated card to their OTP email, in the morning where they live. Each goes out once a year.</p>
+      <div class="field"><label class="label" for="bd-secret">Admin secret</label>
+        <input type="password" id="bd-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')bdLoad()"></div>
+      <button class="btn btn-primary" onclick="bdLoad()">Load</button>
+      <div id="bd-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF;line-height:1.6"></div>
+    </div>
+    <div id="bd-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card"><div class="sl">NEXT 7 DAYS</div><div id="bd-days" style="font-size:14px;color:#D1D5DB;line-height:1.8"></div></div>
+      <div class="card">
+        <div class="sl">1. BIRTHDAY CARDS</div>
+        <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Pick the birthday-1 to birthday-5 files, both .gif and .mp4. Keep their names. Uploading a card again replaces it.</p>
+        <div id="bd-cards" style="font-size:14px;color:#D1D5DB;line-height:1.8;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="bd-files">Card files</label><input type="file" id="bd-files" class="input" multiple accept=".gif,.mp4,image/gif,video/mp4"></div>
+        <button class="btn btn-primary btn-full" id="bd-upload" onclick="bdUpload()">Upload cards</button>
+      </div>
+      <div class="card">
+        <div class="sl">2. SEND A TEST</div>
+        <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Goes to one account now, whatever its birthday. Uses the last saved words.</p>
+        <div class="field"><label class="label" for="bd-testId">XameID</label><input id="bd-testId" class="input mono" autocomplete="off"></div>
+        <div class="field"><label class="label" for="bd-testCard">Card</label><select id="bd-testCard" class="input"></select></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-testEmail" checked> Email</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="bd-testSms"> SMS (costs one real SMS)</label>
+        <button class="btn btn-primary btn-full" id="bd-test" onclick="bdTest()">Send test</button>
+        <div id="bd-testMsg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6"></div>
+      </div>
+      <div class="card">
+        <div class="sl">3. SETTINGS</div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-emailOn"> Send the email card</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-smsOn"> Send the SMS</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="bd-includeUnconfirmed"> Also text OTP numbers never confirmed by code</label>
+        <div class="field"><label class="label" for="bd-smsText">SMS words ({name} becomes the first name)</label><textarea id="bd-smsText" rows="4" class="input" style="resize:vertical;font-family:inherit" oninput="bdCount()"></textarea><div id="bd-count" style="font-size:12px;color:#9CA3AF;margin-top:6px"></div></div>
+        <div class="field"><label class="label" for="bd-emailSubject">Email subject</label><input id="bd-emailSubject" class="input"></div>
+        <div class="field"><label class="label" for="bd-emailMessage">Email message</label><textarea id="bd-emailMessage" rows="5" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <div class="field"><label class="label" for="bd-sendHour">Send from this hour, user's local time (6 to 18)</label><input id="bd-sendHour" type="number" min="6" max="18" step="1" class="input"></div>
+        <div class="field"><label class="label" for="bd-maxSmsPerDay">Most SMS in one day</label><input id="bd-maxSmsPerDay" type="number" min="0" step="1" class="input" oninput="bdCount()"></div>
+        <div class="field"><label class="label" for="bd-maxEmailsPerDay">Most emails in one day (leave room for login codes)</label><input id="bd-maxEmailsPerDay" type="number" min="0" step="1" class="input"></div>
+        <div class="field"><label class="label" for="bd-testers">Test accounts (XameIDs, separated by commas)</label><textarea id="bd-testers" rows="2" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="bd-enabled"> On for ALL users</label>
+        <button class="btn btn-primary btn-full" id="bd-save" onclick="bdSave()">Save settings</button>
+      </div>
+      <div class="card"><div class="sl">LATEST GREETINGS</div><div id="bd-recent" style="font-size:13px;color:#D1D5DB;line-height:1.7"></div></div>
+    </div>
+  </div>
   <div id="tab-kolo" class="content hidden">
     <div class="card">
       <div class="sl">PERSONAL SAVINGS (KOLO)</div>
@@ -1020,7 +1068,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1363,6 +1411,73 @@ async function stSave() {
   stEl('save').disabled = false;
   if (r) { stShow(r); stEl('msg').textContent = 'Saved. Check that each account shows the right name.'; }
   stEl('msg').scrollIntoView({ block: 'center' });
+}
+// XAMEPAGE_BIRTHDAYS_ADMIN_V1: birthday greetings
+const bdEl = id => document.getElementById('bd-' + id);
+const BD_NUM = ['sendHour', 'maxSmsPerDay', 'maxEmailsPerDay'], BD_TICK = ['emailOn', 'smsOn', 'includeUnconfirmed'], BD_TEXT = ['smsText', 'emailSubject', 'emailMessage'];
+let bdWasEnabled = false, bdLoaded = null;
+function bdSay(t) { bdEl('msg').textContent = t; bdEl('msg').scrollIntoView({ block: 'center' }); }
+async function bdCall(path, body) {
+  const secret = bdEl('secret').value.trim();
+  if (!secret) { bdSay('Enter the admin secret first.'); return null; }
+  try {
+    const form = body instanceof FormData, headers = { 'x-admin-secret': secret }; if (body && !form) headers['Content-Type'] = 'application/json';
+    const res = await fetch(SERVER + '/api/admin/birthdays' + path, { method: body ? 'POST' : 'GET', headers, body: form ? body : body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { bdSay(r.message || 'Request failed.'); return null; }
+    return r;
+  } catch (e) { bdSay('Request failed: ' + e.message); return null; }
+}
+function bdLines(id, lines) { const box = bdEl(id); box.textContent = ''; lines.forEach(t => { const n = document.createElement('div'); n.textContent = t; box.appendChild(n); }); }
+function bdCount() {
+  const n = bdEl('smsText').value.replace(/\{name\}/g, 'A'.repeat(20)).length, cap = Number(bdEl('maxSmsPerDay').value) || 0;
+  bdEl('count').textContent = n + ' of 160 characters with a long name. An SMS to Nigeria costs about $0.39, so ' + cap + ' a day is at most $' + (cap * 0.39).toFixed(2) + ' a day.';
+}
+function bdCards(r) {
+  bdLines('cards', r.designs.map(d => (d.card && d.video ? '✅ ' : '⬜ ') + d.n + '. ' + d.name + (d.card && d.video ? '' : d.card ? ': needs the .mp4' : d.video ? ': needs the .gif' : ': needs both files')));
+  const pick = bdEl('testCard'), was = pick.value; pick.textContent = '';
+  [{ n: 0, name: 'The one this user would get' }].concat(r.designs.filter(d => d.card && d.video)).forEach(d => { const o = document.createElement('option'); o.value = d.n; o.textContent = d.n ? d.n + '. ' + d.name : d.name; pick.appendChild(o); });
+  if ([...pick.options].some(o => o.value === was)) pick.value = was;
+}
+function bdShow(r) {
+  bdLoaded = r; const s = r.settings;
+  BD_NUM.concat(BD_TEXT).forEach(k => bdEl(k).value = s[k]); BD_TICK.forEach(k => bdEl(k).checked = s[k] === true);
+  bdEl('testers').value = s.testUserIds.join(', '); bdEl('enabled').checked = bdWasEnabled = s.enabled === true;
+  const word = d => d.count === 1 ? '1 birthday' : d.count + ' birthdays';
+  bdLines('days', r.days.map(d => new Date(d.date.replace(/\b(\d)\b/g, '0$1') + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) + ': ' + word(d) + (d.count ? ' (' + d.sms + ' by SMS, ' + d.email + ' by email)' : ''))
+    .concat(['', r.reach.users + ' users: ' + r.reach.sms + ' can get the SMS, ' + r.reach.email + ' can get the email.', r.reach.unconfirmed ? r.reach.unconfirmed + ' have an OTP number never confirmed by code.' : '', 'Sent today: ' + r.today.sms + ' SMS, ' + r.today.email + ' emails.', r.service.sms ? '' : '⚠️ SMS is not set up on the server.', r.service.email ? '' : r.service.emailFrom ? '⚠️ Email is not set up on the server.' : '⚠️ RESEND_FROM_EMAIL is not set on Render, so emails cannot reach users.'].filter((t, i) => t || i === 0)));
+  bdCards(r); bdCount();
+  const W = { sent: '✅ sent', pending: '⏳ waiting', retry: '⏳ will try again', sending: '⏳ sending', skipped: '➖ skipped', failed: '❌ failed', missed: '❌ missed', unknown: '❔ not certain' }, one = p => (W[p.status] || p.status || '') + (p.shown ? ' ' + p.shown : '') + (p.note ? ' (' + p.note + ')' : '');
+  bdLines('recent', r.recent.length ? r.recent.map(g => g.date + ' · ' + g.xameId + ' · SMS ' + one(g.sms) + ' · Email ' + one(g.email)) : ['None yet.']);
+  bdEl('body').classList.remove('hidden'); bdEl('body').style.display = 'flex';
+}
+const bdState = r => r.settings.enabled ? 'On for ALL users.' : r.settings.testUserIds.length ? 'On for test accounts only.' : 'Off.';
+async function bdLoad() { bdEl('msg').textContent = 'Loading...'; const r = await bdCall(''); if (r) { bdShow(r); bdEl('msg').textContent = 'Loaded. ' + bdState(r); } }
+async function bdSave() {
+  if (!bdLoaded) return bdSay('Tap Load first.');
+  const enabled = bdEl('enabled').checked;
+  if (enabled && !bdWasEnabled && !confirm('Turn birthday greetings on for ALL users? Real SMS and emails will go out, starting with today\'s birthdays. Continue?')) return;
+  const body = { enabled, testUserIds: bdEl('testers').value.split(',').map(x => x.trim()).filter(Boolean) };
+  BD_NUM.forEach(k => body[k] = Number(bdEl(k).value)); BD_TICK.forEach(k => body[k] = bdEl(k).checked); BD_TEXT.forEach(k => body[k] = bdEl(k).value);
+  bdEl('save').disabled = true; const r = await bdCall('', body); bdEl('save').disabled = false;
+  if (r) { bdShow(r); bdSay('Saved. ' + bdState(r)); }
+}
+async function bdUpload() {
+  const list = [...bdEl('files').files], b = bdEl('upload'); if (!list.length) return bdSay('Choose the card files first.');
+  b.disabled = true; let r = null, saved = 0, refused = [];
+  for (let i = 0; i < list.length; i++) { // one at a time, so a weak connection loses one file and not all of them
+    b.textContent = 'Uploading ' + (i + 1) + ' of ' + list.length + '...';
+    const f = new FormData(); f.append('files', list[i], list[i].name); const x = await bdCall('/cards', f); if (!x) break; r = x; saved += x.saved.length; refused = refused.concat(x.refused);
+  }
+  b.disabled = false; b.textContent = 'Upload cards';
+  if (r) { bdLoaded = r; bdCards(r); }
+  if (saved === list.length) { bdEl('files').value = ''; bdSay('All ' + saved + ' files saved.'); } else if (r) bdSay(saved + ' of ' + list.length + ' files saved.' + (refused.length ? ' Not a card file: ' + refused.join(', ') : ' Upload the rest again.'));
+}
+async function bdTest() {
+  const xameId = bdEl('testId').value.trim(), sms = bdEl('testSms').checked, email = bdEl('testEmail').checked;
+  if (!xameId) return (bdEl('testMsg').textContent = 'Enter a XameID.'); if (!sms && !email) return (bdEl('testMsg').textContent = 'Tick Email or SMS.');
+  bdEl('test').disabled = true; bdEl('testMsg').textContent = 'Sending...'; const r = await bdCall('/test', { xameId, sms, email, design: Number(bdEl('testCard').value) }); bdEl('test').disabled = false;
+  bdEl('testMsg').textContent = r ? (email ? 'Email: ' + r.result.email + '. ' : '') + (sms ? 'SMS: ' + r.result.sms + '.' : '') : 'Not sent. The reason is at the top of this tab.';
 }
 // XAMEPAY_KOLO_ADMIN_V1: personal savings
 const KO_NUM = ['feePercent', 'minSweep', 'maxSweep', 'earlyBreakFeePercent', 'maxActivePerUser'];
