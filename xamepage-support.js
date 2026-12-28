@@ -86,11 +86,15 @@ module.exports = function installSupport(deps) {
         } catch (e) { fail(res, e, where); }
     };
     const clientIdOf = b => { const c = String(b.clientId || ''); return /^[\w-]{8,64}$/.test(c) ? c : ''; };
-    app.get('/api/support/options', (req, res) => res.json({ success: true, kinds: KINDS.map(({ id, label, hint }) => ({ id, label, hint })), intro: 'Tell us what happened. We answer here, in the official XamePage chat and by email.', maxText: 3000, web: 'https://xamepage.com/support' }));
+    app.get('/api/support/options', (req, res) => res.json({ success: true, kinds: KINDS.map(({ id, label, hint }) => ({ id, label, hint })), intro: 'Tell us what happened. We answer here, and tell you in the official XamePage chat when a reply is ready.', maxText: 3000, web: 'https://xamepage.com/support' }));
     app.get('/api/support/tickets', signed(async (req, res, user) => {
         const list = await Ticket.find({ xameId: user.xameId }).sort({ updatedAt: -1 }).limit(50).lean();
         res.json({ success: true, unread: list.filter(t => t.unread).length, tickets: list.map(forUser) });
     }, 'list'));
+    app.get('/api/support/tickets/:no', signed(async (req, res, user) => { // XAMEPAGE_SUPPORT_LIVE_V1: an open ticket asks for itself only
+        const t = await Ticket.findOne({ no: String(req.params.no), xameId: user.xameId }).lean(); if (!t) return bad(res, 'Ticket not found.', 404);
+        res.json({ success: true, ticket: forUser(t) });
+    }, 'ticket'));
     app.post('/api/support/tickets', signed(async (req, res, user) => {
         const b = req.body || {}, text = tidy(b.text, 3000), clientId = clientIdOf(b), ref = tidy(b.txRef, 120);
         if (!clientId) return bad(res, 'Please update the app and try again.');
@@ -173,11 +177,13 @@ module.exports = function installSupport(deps) {
         const user = await User.findOne({ xameId: t.xameId }).select('xameId firstName extraSecurity fcmToken').lean(), how = [];
         const where = t.app === 'xamepay' ? 'open Get help in XamePay' : 'open Settings, then Get help', tail = close ? 'This ticket is now closed. If you still need us, ' + where + ' and write on it.' : 'To answer, ' + where + '.';
         const body = 'Support reply to your ticket ' + no + ':\n\n' + text + '\n\n' + tail;
+        // XAMEPAGE_SUPPORT_LIVE_V1: the reply itself is read in Get help. The chat and the bell only say that it is there.
+        const note = '🎧 Support replied to your ticket ' + no + '.\n\nTo read it' + (close ? '' : ' and answer') + ', ' + where + '.' + (close ? ' This ticket is now closed.' : '');
         const go = async (name, fn) => { try { how.push(name + ': ' + (await fn() || 'sent')); } catch (e) { console.warn('XAMEPAGE_SUPPORT_V1 reply ' + name + ':', e.message); how.push(name + ': failed'); } };
         if (!user) how.push('the account is closed, so nothing was delivered');
         else {
-            await go('XamePage chat', () => sendApp({ user, id: 'support-' + no + '-' + id, text: body }));
-            if (t.app === 'xamepay') await go('XamePay notification', () => notifyPay({ userId: user.xameId, key: 'support:' + no + ':' + id, title: 'Support replied to ' + no, body: text.slice(0, 400) }));
+            await go('XamePage chat', () => sendApp({ user, id: 'support-' + no + '-' + id, text: note }));
+            if (t.app === 'xamepay') await go('XamePay notification', () => notifyPay({ userId: user.xameId, key: 'support:' + no + ':' + id, title: 'Support replied to ' + no, body: 'Open Get help to read it' + (close ? '.' : ' and answer.') }));
             const mail = user.extraSecurity && user.extraSecurity.email;
             if (!sendEmail) how.push('email: not set up'); else if (!mail) how.push('email: none saved');
             else await go('email', async () => { await sendEmail({ to: mail, subject: 'Your support ticket ' + no, text: body, html: '<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.6;color:#1f2937;max-width:560px"><p>Support reply to your ticket <b>' + no + '</b>:</p><p style="white-space:pre-line;border-left:3px solid #00b0a0;padding-left:14px">' + esc(text) + '</p><p>' + esc(tail) + '</p><p style="font-size:13px;color:#6b7280">XamePage will never ask for your password, PIN or a code.</p></div>' }, 'support-' + no + '-' + id); return 'sent to ' + maskEmail(mail); });
