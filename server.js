@@ -17126,6 +17126,37 @@ async function xamepayPinPaused(res, userId) {
     return Boolean(why);
 }
 
+// XAMEPAGE_SUPPORT_V1: support tickets from both apps, answered in the Admin Console (own file). A problem in that file cannot stop the server from starting.
+try {
+    const suFrom = String(process.env.RESEND_FROM_EMAIL || ''), suAddr = (/<([^<>]+)>/.exec(suFrom) || [])[1] || suFrom.trim();
+    require('./xamepage-support')({ app, mongoose, User, Wallet, getUser: req => getAuthenticatedUserFromSession(req),
+        upload: (bytes, name, mime) => uploadToImageKit(bytes, name, 'support', 'image', mime),
+        sendApp: async ({ user, id, text }) => { // one text message from the official XamePage account
+            const from = '058000000001', ts = Date.now();
+            const w = await Message.updateOne({ messageId: id }, { $setOnInsert: { messageId: id, ts, senderId: from, recipientId: user.xameId, text } }, { upsert: true });
+            if (!w.upsertedCount) return 'already sent';
+            const socketId = findSocketId(user.xameId);
+            if (socketId) {
+                io.to(socketId).emit('receive-message', { senderId: from, message: { id, senderId: from, text, ts, status: 'delivered' } });
+                io.to(socketId).emit('new_message_count', { senderId: from });
+                await Message.updateOne({ messageId: id }, { $set: { status: 'delivered' } });
+                return 'delivered';
+            }
+            if (!user.fcmToken || !admin.apps.length) return 'waiting, no phone notification possible';
+            try {
+                await admin.messaging().send({ token: user.fcmToken, android: { priority: 'high' }, data: { type: 'message', senderId: from, senderName: 'XamePage', message: text.slice(0, 200), messageId: id } });
+                return 'waiting, phone notified';
+            } catch (e) { return 'waiting, phone notification failed'; }
+        },
+        sendEmail: _fpResend && suAddr.includes('@') ? async (mail, key) => {
+            const r = await _fpResend.emails.send({ from: 'XamePage Support <' + suAddr + '>', ...mail }, { idempotencyKey: key });
+            if (r && r.error) throw new Error(r.error.message || 'email failed');
+        } : null,
+        notifyPay: async item => { if (!app.locals.xamepayNotify) throw new Error('not set up'); return await app.locals.xamepayNotify([item]) ? 'sent' : 'not sent'; },
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), adminLog: (...a) => xtAdminLog(...a), staffIds: () => xtAdminAlertIds(),
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAGE_SUPPORT_V1 not loaded:', e.message); }
+
 // XAMEPAGE_BIRTHDAYS_V1: birthday SMS and email cards (own file). A problem in that file cannot stop the server from starting.
 try {
     const bdFrom = String(process.env.RESEND_FROM_EMAIL || ''), bdAddr = (/<([^<>]+)>/.exec(bdFrom) || [])[1] || bdFrom.trim();

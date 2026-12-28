@@ -261,6 +261,7 @@
     <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
     <button class="tab" onclick="switchTab('kolo',this)" id="kolo-tab">🐷 Kolo</button>
     <button class="tab" onclick="switchTab('birthdays',this)" id="birthdays-tab">🎂 Birthdays</button>
+    <button class="tab" onclick="switchTab('support',this)" id="support-tab">🎧 Support</button>
   </div>
 
   <!-- USERS TAB -->
@@ -870,6 +871,48 @@
     </div>
   </div>
   <!-- XAMEPAY_KOLO_ADMIN_V1 -->
+  <!-- XAMEPAGE_SUPPORT_ADMIN_V1 -->
+  <div id="tab-support" class="content hidden">
+    <div class="card">
+      <div class="sl">SUPPORT TICKETS</div>
+      <div class="field"><label class="label" for="su-secret">Admin secret</label>
+        <input type="password" id="su-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')suLoad()"></div>
+      <button class="btn btn-primary" onclick="suLoad()">Load</button>
+      <div id="su-msg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6"></div>
+    </div>
+    <div id="su-list" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card">
+        <div id="su-filters" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="su-q">Find by ticket number or XameID</label><input id="su-q" class="input mono" autocomplete="off" onkeydown="if(event.key==='Enter')suLoad()"></div>
+        <button class="btn btn-primary" onclick="suLoad()">Find</button>
+        <div id="su-rows" style="display:flex;flex-direction:column;gap:10px;margin-top:16px"></div>
+        <button id="su-more" class="btn btn-primary btn-full hidden" style="margin-top:12px" onclick="suLoad(true)">Show more</button>
+      </div>
+      <div class="card">
+        <div class="sl">WHO IS TOLD ABOUT NEW TICKETS</div>
+        <div id="su-who" style="font-size:13px;color:#D1D5DB;line-height:1.6;margin-bottom:12px"></div>
+        <div class="field"><label class="label" for="su-alertIds">Staff XameIDs, separated by commas</label><input id="su-alertIds" class="input mono" autocomplete="off"></div>
+        <div class="field"><label class="label" for="su-alertEmail">Email address (optional)</label><input id="su-alertEmail" type="email" class="input" autocomplete="off"></div>
+        <button class="btn btn-primary btn-full" onclick="suSettings()">Save</button>
+      </div>
+      <div class="card">
+        <div class="sl">MAKE A TEST TICKET</div>
+        <div class="field"><label class="label" for="su-testId">XameID it should come from</label><input id="su-testId" class="input mono" autocomplete="off"></div>
+        <button class="btn btn-primary btn-full" onclick="suTest()">Make a test ticket</button>
+      </div>
+    </div>
+    <div id="su-one" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card"><button class="btn btn-primary" style="margin-bottom:14px" onclick="suBack()">← All tickets</button>
+        <h2 id="su-title" style="font-size:17px;margin-bottom:6px"></h2><div id="su-facts" style="font-size:14px;color:#D1D5DB;line-height:1.7;overflow-wrap:anywhere"></div></div>
+      <div class="card" id="su-paybox"><div class="sl">THE PAYMENT, FROM OUR OWN RECORDS</div><div id="su-pay" style="font-size:14px;color:#D1D5DB;line-height:1.7;overflow-wrap:anywhere"></div></div>
+      <div class="card"><div class="sl">MESSAGES</div><div id="su-thread" style="display:flex;flex-direction:column;gap:10px"></div></div>
+      <div class="card"><div class="field"><label class="label" for="su-reply">Your reply</label><textarea id="su-reply" rows="6" maxlength="3000" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <button id="su-send" class="btn btn-primary btn-full" onclick="suReply(false)">Send reply</button>
+        <button id="su-sendclose" class="btn btn-primary btn-full" style="margin-top:10px" onclick="suReply(true)">Send reply and close</button>
+        <button id="su-close" class="btn btn-primary btn-full" style="margin-top:10px" onclick="suClose()"></button>
+        <div id="su-replymsg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6;overflow-wrap:anywhere"></div></div>
+    </div>
+  </div>
   <!-- XAMEPAGE_BIRTHDAYS_ADMIN_V1 -->
   <div id="tab-birthdays" class="content hidden">
     <div class="card">
@@ -1085,7 +1128,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays','support'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1429,6 +1472,70 @@ async function stSave() {
   if (r) { stShow(r); stEl('msg').textContent = 'Saved. Check that each account shows the right name.'; }
   stEl('msg').scrollIntoView({ block: 'center' });
 }
+// XAMEPAGE_SUPPORT_ADMIN_V1: support tickets. User text is only ever set as text, never as HTML.
+const suEl = id => document.getElementById('su-' + id);
+let suFilter = 'open', suShown = 0, suOpenTicket = null, suReplyId = '', suBusy = false;
+const suNew = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+const suWhen = d => d ? new Date(d).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+function suAgo(d) { const m = Math.max(0, Math.round((Date.now() - new Date(d)) / 60000)); return m < 60 ? m + ' min' : m < 2880 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; }
+function suAdd(box, tag, text, css) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (css) n.style.cssText = css; box.appendChild(n); return n; }
+function suSay(id, t) { suEl(id).textContent = t; }
+async function suCall(path, body, msg) {
+  const secret = suEl('secret').value.trim(), out = msg || 'msg';
+  if (!secret) { suSay(out, 'Enter the admin secret first.'); return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/support' + path, { method: body ? 'POST' : 'GET', headers: Object.assign({ 'x-admin-secret': secret }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json(); if (!r.success) { suSay(out, r.message || 'Request failed.'); if (r.ticket) suShow(r.ticket); return null; }
+    return r;
+  } catch (e) { suSay(out, 'Request failed: ' + e.message); return null; }
+}
+async function suLoad(more) {
+  const q = suEl('q').value.trim(), r = await suCall('?status=' + suFilter + '&q=' + encodeURIComponent(q) + '&skip=' + (more === true ? suShown : 0)); if (!r) return;
+  suSay('msg', ''); suEl('one').classList.add('hidden'); suEl('list').classList.remove('hidden');
+  const f = suEl('filters'); f.textContent = '';
+  [['open', 'Waiting for us'], ['answered', 'Answered'], ['closed', 'Closed']].forEach(([id, name]) => { const b = suAdd(f, 'button', name + ' (' + r.counts[id] + ')'); b.className = 'btn' + (id === suFilter && !q ? ' btn-primary' : ''); if (id !== suFilter || q) b.style.cssText = 'background:none;color:#D1D5DB;border-color:#374151'; b.onclick = () => { suFilter = id; suEl('q').value = ''; suLoad(); }; });
+  document.getElementById('support-tab').textContent = '🎧 Support' + (r.counts.open ? ' (' + r.counts.open + ')' : '');
+  const box = suEl('rows'); if (more !== true) { box.textContent = ''; suShown = 0; }
+  r.tickets.forEach(t => {
+    const b = suAdd(box, 'button', null, 'text-align:left;background:#0D1117;border:1px solid ' + (t.urgent && t.status === 'open' ? '#B45309' : '#1F2937') + ';border-radius:10px;padding:12px;color:#F9FAFB;font-size:14px;line-height:1.5;overflow-wrap:anywhere;width:100%');
+    suAdd(b, 'div', t.no + ' · ' + t.kindLabel + (t.amount ? ' · ' + t.amount : ''), 'font-weight:700'); suAdd(b, 'div', t.name + ' · ' + t.xameId + ' · ' + (t.app === 'xamepay' ? 'XamePay' : 'XamePage'), 'color:#9CA3AF;font-size:13px');
+    suAdd(b, 'div', t.last, 'margin-top:4px;color:#D1D5DB'); suAdd(b, 'div', t.status === 'open' ? 'Waiting ' + suAgo(t.waitingSince) : (t.status === 'closed' ? 'Closed ' : 'Answered ') + suWhen(t.updatedAt), 'margin-top:4px;font-size:12px;color:' + (t.status === 'open' ? '#FBBF24' : '#9CA3AF'));
+    b.onclick = () => suOpen(t.no);
+  });
+  suShown += r.tickets.length; if (!suShown) suAdd(box, 'div', q ? 'Nothing found.' : suFilter === 'open' ? 'Nobody is waiting.' : 'No tickets here.', 'font-size:14px;color:#9CA3AF');
+  suEl('more').classList.toggle('hidden', !r.more);
+  if (more !== true) { suEl('alertIds').value = r.settings.alertIds; suEl('alertEmail').value = r.settings.alertEmail; suSay('who', r.alertCount ? 'New tickets go to ' + r.alertCount + ' staff account(s) in the official XamePage chat' + (r.settings.alertEmail ? ', and by email.' : '.') + (r.settings.alertIds ? '' : ' These are the XameTel alert accounts, until you save your own here.') : '⚠️ No staff account is set, so nobody is told in the app about new tickets. Enter your XameID and save.'); }
+}
+async function suOpen(no) { const r = await suCall('/' + encodeURIComponent(no)); if (!r) { suEl('msg').scrollIntoView({ block: 'center' }); return; } suEl('reply').value = ''; suReplyId = suNew(); suSay('replymsg', ''); suSay('msg', ''); suShow(r.ticket); suEl('one').scrollIntoView({ block: 'start' }); }
+function suShow(t) {
+  suOpenTicket = t; suEl('list').classList.add('hidden'); suEl('one').classList.remove('hidden');
+  suSay('title', t.no + ' · ' + t.kindLabel); const f = suEl('facts'); f.textContent = '';
+  [t.name + ' · ' + t.xameId, (t.app === 'xamepay' ? 'XamePay ' : 'XamePage ') + (t.version || ''), 'Sent ' + suWhen(t.createdAt) + (t.others ? ' · ' + t.others + ' other ticket(s)' : ''), { open: '🟠 Waiting for us', answered: '✅ Answered', closed: '⚪ Closed' }[t.status], t.suspended ? '⛔ This account is suspended' : '', t.closedAccount ? 'This account no longer exists' : '', !t.closedAccount && !t.hasEmail ? 'No email saved, so replies go to the app only' : ''].filter(Boolean).forEach(x => suAdd(f, 'div', x));
+  const p = t.payment, box = suEl('pay'); suEl('paybox').classList.toggle('hidden', !p); box.textContent = '';
+  if (p && !p.found) suAdd(box, 'div', '⚠️ Reference ' + p.ref + ' is not in this user\'s wallet. Check it before you promise anything.');
+  if (p && p.found) [p.label, (p.type === 'credit' ? 'Received ' : 'Sent ') + p.currency + ' ' + Number(p.amount).toLocaleString() + (p.fee ? ' · fee ' + p.fee : ''), 'Status now: ' + (p.status || 'not recorded'), p.to || p.bank ? 'To: ' + [p.to, p.bank, p.last4 ? 'ending ' + p.last4 : ''].filter(Boolean).join(' · ') : '', suWhen(p.at), 'Ref: ' + p.ref].filter(Boolean).forEach(x => suAdd(box, 'div', x));
+  const th = suEl('thread'); th.textContent = '';
+  t.messages.forEach(m => {
+    const b = suAdd(th, 'div', null, 'border-radius:10px;padding:12px;font-size:14px;line-height:1.6;overflow-wrap:anywhere;' + (m.from === 'staff' ? 'background:rgba(0,176,160,.14);margin-left:20px' : 'background:#1F2937;margin-right:20px'));
+    suAdd(b, 'div', (m.from === 'staff' ? 'Support' : t.name) + ' · ' + suWhen(m.at), 'font-size:12px;color:#9CA3AF'); if (m.text) suAdd(b, 'div', m.text, 'white-space:pre-wrap');
+    if (/^https:\/\//.test(m.photo || '')) { const a = suAdd(b, 'a', null, 'display:block;margin-top:8px'); a.href = m.photo; a.target = '_blank'; a.rel = 'noopener noreferrer'; const i = suAdd(a, 'img', null, 'max-width:100%;max-height:320px;border-radius:8px'); i.alt = 'Picture from the user'; i.src = m.photo; }
+    if (m.sent) suAdd(b, 'div', m.sent, 'font-size:12px;color:#9CA3AF;margin-top:6px');
+  });
+  suEl('close').textContent = t.status === 'closed' ? 'Open this ticket again' : 'Close without a message';
+}
+function suBack() { suOpenTicket = null; suEl('one').classList.add('hidden'); suLoad(); }
+async function suPost(body) {
+  if (suBusy || !suOpenTicket) return null; suBusy = true; ['send', 'sendclose', 'close'].forEach(x => suEl(x).disabled = true); suSay('replymsg', 'Sending…');
+  const r = await suCall('/' + encodeURIComponent(suOpenTicket.no), body, 'replymsg'); suBusy = false; ['send', 'sendclose', 'close'].forEach(x => suEl(x).disabled = false);
+  if (r) { suShow(r.ticket); suSay('replymsg', r.message); } return r;
+}
+async function suReply(close) {
+  const text = suEl('reply').value.trim(); if (!text) { suSay('replymsg', 'Write a reply first.'); return; }
+  if (await suPost({ text, close, clientId: suReplyId, seen: suOpenTicket.messages.length })) { suEl('reply').value = ''; suReplyId = suNew(); }
+}
+async function suClose() { const again = suOpenTicket && suOpenTicket.status === 'closed'; if (!again && !confirm('Close this ticket without telling the user?')) return; await suPost(again ? { reopen: true } : { close: true }); }
+async function suSettings() { const r = await suCall('/settings', { alertIds: suEl('alertIds').value, alertEmail: suEl('alertEmail').value }); if (r) { await suLoad(); suSay('msg', 'Saved.'); } suEl('msg').scrollIntoView({ block: 'center' }); }
+async function suTest() { const r = await suCall('/test', { xameId: suEl('testId').value }); if (r) { suFilter = 'open'; suEl('q').value = ''; await suLoad(); suSay('msg', 'Test ticket ' + r.no + ' made.'); } suEl('msg').scrollIntoView({ block: 'center' }); }
 // XAMEPAGE_BIRTHDAYS_ADMIN_V1: birthday greetings
 const bdEl = id => document.getElementById('bd-' + id);
 const BD_NUM = ['sendHour', 'maxSmsPerDay', 'maxEmailsPerDay'], BD_TICK = ['appOn', 'appNewYear', 'emailOn', 'smsOn', 'includeUnconfirmed'], BD_TEXT = ['appText', 'smsText', 'emailSubject', 'emailMessage'];
