@@ -14813,7 +14813,15 @@ async function xametelSweepOnce() {
         xametelSweepSay('Failed: ' + e.message);
     } finally { _xametelSweepBusy = false; }
 }
-setInterval(() => { withJobLock('xametel_sweep', 25 * 60000, 25 * 60000, xametelSweepOnce).catch(() => {}); }, 30 * 60 * 1000).unref(); // JOB_LOCK_V1
+// XAMEPAY_SWEEP_V2: the daily payout now runs from its own file, on a schedule kept in the database. The older timer is used only if that file cannot load.
+try {
+    require('./xamepay-sweep')({ app, mongoose, Wallet, WalletTransferLedger, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID, flwKey: () => FLW_SECRET,
+        reserve: reserveWalletTransfer, transition: transitionWalletTransfer, finalize: finalizeWalletTransfer, verifyAdminSecret: (...a) => verifyAdminSecret(...a), withJobLock, say: xametelSweepSay, staffIds: xtAdminAlertIds,
+        pushStaff: async (ids, text, key) => { if (app.locals.xamepayNotify) await app.locals.xamepayNotify(ids.map(userId => ({ userId, key: 'staff:' + key, title: 'XamePage payout', body: text }))); else for (const id of ids) await xtNotify(id, text); } });
+} catch (e) {
+    console.error('XAMEPAY_SWEEP_V2 not loaded, using the older timer:', e.message);
+    setInterval(() => { withJobLock('xametel_sweep', 25 * 60000, 25 * 60000, xametelSweepOnce).catch(() => {}); }, 30 * 60 * 1000).unref(); // JOB_LOCK_V1
+}
 
 // XAMEPAY_PENDING_ITEMS_V1: read-only list of pending purchases and held payments (admin secret required).
 // User IDs are left out of the output on purpose.

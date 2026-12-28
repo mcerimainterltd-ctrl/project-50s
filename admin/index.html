@@ -807,6 +807,22 @@
       <button class="btn btn-primary" onclick="stLoad()">Load</button>
       <div id="st-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
     </div>
+    <div id="sw-card" class="card hidden"><!-- XAMEPAY_SWEEP_V2 -->
+      <div class="sl">DAILY PAYOUT TO YOUR BANK</div>
+      <div id="sw-info" style="font-size:14px;line-height:1.8;margin-bottom:12px"></div>
+      <div id="sw-bad" style="font-size:13px;line-height:1.7;color:#FBBF24;margin-bottom:12px"></div>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="sw-enabled"> Pay out every day. Anything missed goes with the next day.</label>
+      <div class="field"><label class="label" for="sw-time">Time (Nigeria)</label><input type="time" class="input" id="sw-time" style="color-scheme:dark"></div>
+      <div class="field"><label class="label" for="sw-min">Smallest payout (NGN)</label><input type="number" min="1000" class="input" id="sw-min"></div>
+      <div class="field"><label class="label" for="sw-max">Largest payout (NGN)</label><input type="number" min="1000" class="input" id="sw-max"></div>
+      <div class="field"><label class="label" for="sw-reserve">Always leave in Flutterwave (NGN)</label><input type="number" min="0" class="input" id="sw-reserve"></div>
+      <div class="field"><label class="label" for="sw-warn">Warn me when Flutterwave is below (NGN)</label><input type="number" min="0" class="input" id="sw-warn"></div>
+      <div class="field"><label class="label" for="sw-alertIds">Who gets alerts (XameIDs, separated by commas)</label><input class="input mono" id="sw-alertIds"></div>
+      <button class="btn btn-primary btn-full" id="sw-save" onclick="swSave()">Save payout settings</button>
+      <div id="sw-msg" role="status" style="margin-top:10px;font-size:14px"></div>
+      <div class="sl" style="margin-top:16px">LATEST PAYOUTS</div>
+      <div id="sw-list" style="font-size:13px;line-height:1.8"></div>
+    </div>
     <div id="st-body" class="hidden" style="flex-direction:column;gap:16px">
       <div class="card"><div class="sl">OVERVIEW</div><div id="st-main" style="font-size:14px;line-height:1.8"></div><div id="st-warnings" style="font-size:13px;line-height:1.7;color:#FBBF24"></div></div>
       <div class="card">
@@ -1293,8 +1309,44 @@ function stShow(r) {
   stLines('warnings', r.warnings);
   stEl('body').classList.remove('hidden'); stEl('body').style.display = 'flex';
 }
+// XAMEPAY_SWEEP_V2: daily payout card
+const swEl = id => document.getElementById('sw-' + id);
+function swSay(text, bad) { swEl('msg').textContent = text; swEl('msg').style.color = bad ? '#F87171' : '#34D399'; }
+async function swCall(body) {
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/sweep', { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-admin-secret': stEl('secret').value.trim() }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { swSay((body ? 'Not saved: ' : '') + (r.message || 'Request failed.'), true); return null; }
+    return r;
+  } catch (e) { swSay((body ? 'Not saved: ' : '') + e.message, true); return null; }
+}
+function swLines(id, lines) { swEl(id).textContent = ''; lines.forEach(function (t) { const d = document.createElement('div'); d.textContent = t; swEl(id).appendChild(d); }); }
+function swShow(r) {
+  const s = r.settings, when = function (d) { return new Date(d).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+  swEl('enabled').checked = s.enabled; ['time', 'min', 'max', 'reserve', 'warn'].forEach(function (k) { swEl(k).value = s[k]; }); swEl('alertIds').value = s.alertIds.join(', ');
+  swLines('info', ['Earnings ready to pay out: ' + fdNaira(r.free), r.cash ? 'Flutterwave: ' + fdNaira(r.cash.available) + ' available, ' + fdNaira(r.cash.ledger) + ' ledger' : 'Flutterwave balance: ' + r.cashError,
+    'Alerts go to: ' + (r.alertsTo.length ? r.alertsTo.join(', ') : 'nobody yet')].concat(r.note ? ['Last check, ' + when(r.noteAt) + ': ' + r.note] : ['Not checked yet.'], ['Daily payout time: ' + s.time]));
+  const bad = r.problems.map(function (p) { return 'Fix in Render: ' + p + '.'; });
+  if (!r.live) bad.push('XAMETEL_SWEEP_ENABLED is not true in Render, so nothing is paid out.');
+  if (!r.alertsTo.length) bad.push('Add a XameID below, or nobody will be told when something goes wrong.');
+  if (r.cash && r.cash.available < s.warn) bad.push('Flutterwave is low. Users\' bank withdrawals may fail.');
+  swLines('bad', bad);
+  const word = { succeeded: 'Paid', refunded: 'Failed, money returned', submitted: 'Sent, waiting', reserved: 'Starting', unknown: 'Not confirmed yet' };
+  swLines('list', r.payouts.length ? r.payouts.map(function (p) { return when(p.createdAt) + ' · ' + fdNaira(p.principal) + ' · ' + (word[p.status] || p.status); }) : ['None yet.']);
+  swEl('card').classList.remove('hidden');
+}
+async function swLoad() { const r = await swCall(); if (r) { swShow(r); swSay('', false); } }
+async function swSave() {
+  if (!confirm('Save the payout settings?')) return;
+  swEl('save').disabled = true; swSay('Saving...', false);
+  const r = await swCall({ enabled: swEl('enabled').checked, time: swEl('time').value.slice(0, 5), min: Number(swEl('min').value), max: Number(swEl('max').value), reserve: Number(swEl('reserve').value || NaN), warn: Number(swEl('warn').value || NaN),
+    alertIds: swEl('alertIds').value.split(',').map(function (x) { return x.trim(); }).filter(Boolean) });
+  swEl('save').disabled = false;
+  if (r) { swShow(r); swSay('Saved.', false); }
+}
 async function stLoad() {
   stEl('msg').textContent = 'Loading...';
+  if (stEl('secret').value.trim()) swLoad();
   const r = await stCall('GET');
   if (r) { stShow(r); stEl('msg').textContent = 'Loaded.'; }
 }
