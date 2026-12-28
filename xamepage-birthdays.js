@@ -1,9 +1,10 @@
+// XAMEPAGE_BIRTHDAYS_APP_V1: a third way to greet, a message from the official XamePage account inside the app ('inapp' below).
 // XAMEPAGE_BIRTHDAYS_V1: birthday greetings. On a user's birthday, in the morning where they live, the server sends one SMS
 // to their OTP phone and one email card to their OTP email. Each is sent at most once a year. Everything is set in the Admin Console.
 'use strict';
 const crypto = require('crypto');
 const HOUR = 3600000, DAY = 24 * HOUR;
-const TEAM_ID = '058000000001';
+const TEAM_ID = '058000000001', WAYS = ['sms', 'email', 'inapp'];
 const DESIGNS = [
     { n: 1, name: 'Birthday Cake', line: 'Close your eyes and make a wish.', from: 'XamePage' },
     { n: 2, name: 'Birthday Party', line: 'Today, the treat is yours.', from: 'XamePay' },
@@ -12,8 +13,9 @@ const DESIGNS = [
     { n: 5, name: 'Birthday Flowers', line: 'Another beautiful year of you.', from: 'XamePage, XamePay and XameTel' }
 ];
 const D = {
-    enabled: false, testUserIds: [], smsOn: true, emailOn: true, includeUnconfirmed: false, sendHour: 9, maxSmsPerDay: 25, maxEmailsPerDay: 60,
+    enabled: false, testUserIds: [], smsOn: true, emailOn: true, includeUnconfirmed: false, appOn: false, appNewYear: false, sendHour: 9, maxSmsPerDay: 25, maxEmailsPerDay: 60,
     smsText: 'Happy Birthday {name}! Wishing you joy, good health and a wonderful year ahead. With love from all of us at XamePage.',
+    appText: 'Happy Birthday, {name}! 🎂\n\nToday is all about you. Thank you for being part of the XamePage family. We wish you joy, good health and a wonderful year ahead.',
     emailSubject: 'Happy Birthday, {name}!',
     emailMessage: 'Today is all about you. Thank you for being part of the XamePage family. We wish you joy, good health and a wonderful year ahead.'
 };
@@ -87,7 +89,7 @@ function greetingDate(dob, year) { const b = parseDob(dob, year); if (!b) return
 function pickDesign(xameId, year, ready) { return ready.length ? ready[(parseInt(hash(xameId).slice(0, 8), 16) + year) % ready.length] : null; }
 
 module.exports = function installBirthdays(deps) {
-    const { app, mongoose, User, sendSms, sendEmail, emailFromReady, upload, verifyAdminSecret, withJobLock, alertStaff, adminLog, linkSecret } = deps;
+    const { app, mongoose, User, sendSms, sendEmail, sendApp, emailFromReady, upload, verifyAdminSecret, withJobLock, alertStaff, adminLog, linkSecret } = deps;
     const base = String(deps.publicUrl || 'https://app.xamepage.com').replace(/\/+$/, '');
     const now = deps.now || (() => new Date());
     const wait = deps.wait || (ms => new Promise(r => setTimeout(r, ms)));
@@ -96,13 +98,13 @@ module.exports = function installBirthdays(deps) {
     const greetSchema = new S({
         key: { type: String, required: true, unique: true }, xameId: { type: String, required: true }, year: Number, date: { type: String, index: true },
         dueAt: { type: Date, required: true }, endAt: { type: Date, required: true }, open: { type: Boolean, default: true },
-        design: { type: Number, default: 0 }, sms: part(), email: part(), createdAt: { type: Date, default: Date.now }
+        design: { type: Number, default: 0 }, sms: part(), email: part(), inapp: part(), createdAt: { type: Date, default: Date.now }
     }, { versionKey: false });
     greetSchema.index({ open: 1, dueAt: 1 });
-    greetSchema.index({ 'sms.at': 1 }); greetSchema.index({ 'email.at': 1 });
+    greetSchema.index({ 'sms.at': 1 }); greetSchema.index({ 'email.at': 1 }); greetSchema.index({ 'inapp.at': 1 });
     const Greeting = mongoose.model('XamePageBirthdayGreeting', greetSchema);
     const Setting = mongoose.model('XamePageBirthdaySetting', new S({
-        key: { type: String, required: true, unique: true }, enabled: Boolean, testUserIds: { type: [String], default: undefined }, smsOn: Boolean, emailOn: Boolean, includeUnconfirmed: Boolean,
+        key: { type: String, required: true, unique: true }, enabled: Boolean, testUserIds: { type: [String], default: undefined }, smsOn: Boolean, emailOn: Boolean, includeUnconfirmed: Boolean, appOn: Boolean, appNewYear: Boolean, appText: String,
         sendHour: Number, maxSmsPerDay: Number, maxEmailsPerDay: Number, smsText: String, emailSubject: String, emailMessage: String,
         media: { type: S.Types.Mixed, default: undefined }, plannedAt: Date, alertedOn: String, updatedAt: Date
     }, { versionKey: false, minimize: false }));
@@ -122,7 +124,7 @@ module.exports = function installBirthdays(deps) {
         const smsOk = phone && (phone === confirmed || s.includeUnconfirmed);
         return { phone: smsOk ? phone : '', unconfirmed: Boolean(phone && !smsOk), email: normEmail(user.extraSecurity && user.extraSecurity.email), zonePhone: phone };
     }
-    const FIELDS = 'xameId firstName dob phone extraSecurity.phone extraSecurity.email suspended settings.promoSms';
+    const FIELDS = 'xameId firstName dob phone extraSecurity.phone extraSecurity.email suspended settings.promoSms fcmToken blockedUsers';
 
     // Step 1: list the birthdays around today. Repeating it is harmless, because each user has one row per year.
     async function plan(s) {
@@ -177,7 +179,20 @@ module.exports = function installBirthdays(deps) {
     }
     const setPart = (g, ch, v) => { Object.assign(g[ch], v); return Greeting.updateOne({ key: g.key }, { $set: Object.fromEntries(Object.entries(v).map(([k, x]) => [ch + '.' + k, x])) }); };
 
+    // In the app: the video, then the words, as official broadcasts do. The message ids are fixed for the year, so a repeat cannot create a second copy.
+    const appNote = (user, s, dob) => !s.appOn ? 'In-app is switched off.' : !sendApp ? 'In-app is not set up on the server.' : (user.blockedUsers || []).includes(TEAM_ID) ? 'The user blocked the official account.' : !s.appNewYear && /-01-01$/.test(String(dob)) ? '1 January is left out, because many people enter it instead of their real date.' : '';
+    const appGo = (user, s, n, id) => sendApp({ user, id, text: fill(s.appText, friendlyName(user)), video: s.media[n].video });
+    async function sendInApp(g, user, s, state) {
+        const p = g.inapp, t = now();
+        if (!['pending', 'retry', 'sending'].includes(p.status) || (p.nextAt && new Date(p.nextAt) > t)) return;
+        const n = g.design || pickDesign(g.xameId, g.year, readyDesigns(s)), note = appNote(user, s, user.dob) || (n && s.media[n] && s.media[n].video ? '' : 'No birthday cards uploaded.');
+        if (note) return setPart(g, 'inapp', { status: 'skipped', note });
+        await setPart(g, 'inapp', { status: 'sending', at: t, attempts: (p.attempts || 0) + 1 });
+        try { const how = await appGo(user, s, n, 'birthday-' + g.xameId + '-' + g.year); await setPart(g, 'inapp', { status: 'sent', at: now(), note: how || '' }); }
+        catch (e) { const last = p.attempts >= 3; if (last) state.failed++; await setPart(g, 'inapp', { status: last ? 'failed' : 'retry', nextAt: new Date(now().getTime() + 30 * 60000), note: String((e && e.message) || e).slice(0, 160) }); }
+    }
     async function sendOne(ch, g, user, s, state) {
+        if (ch === 'inapp') return sendInApp(g, user, s, state);
         const p = g[ch], t = now();
         if (p.status === 'sending') { await setPart(g, ch, { status: 'unknown', note: 'The server restarted while sending, so it was not repeated.' }); return; }
         if (!['pending', 'retry'].includes(p.status) || (p.nextAt && new Date(p.nextAt) > t)) return;
@@ -232,17 +247,17 @@ module.exports = function installBirthdays(deps) {
         let missed = 0, checked = 0;
         for await (const g of Greeting.find(q).sort({ dueAt: 1 }).lean().cursor()) {
             if (Date.now() > stopAt) break; checked++;
-            for (const ch of ['sms', 'email']) g[ch] = Object.assign({ status: 'pending', attempts: 0 }, g[ch]);
+            for (const ch of WAYS) g[ch] = Object.assign({ status: 'pending', attempts: 0 }, g[ch]);
             const late = new Date(g.endAt) <= t, user = late ? null : await User.findOne({ xameId: g.xameId }).select(FIELDS).lean();
             if (!late && user && !user.suspended) {
                 const d = greetingDate(user.dob, g.year);
-                if (!d || d.y + '-' + two(d.m) + '-' + two(d.d) !== g.date) { for (const ch of ['sms', 'email']) if (['pending', 'retry'].includes(g[ch].status)) await setPart(g, ch, { status: 'skipped', note: 'Date of birth changed.' }); }
-                else for (const ch of ['sms', 'email']) await sendOne(ch, g, user, s, state);
-            } else for (const ch of ['sms', 'email']) if (['pending', 'retry', 'sending'].includes(g[ch].status)) {
+                if (!d || d.y + '-' + two(d.m) + '-' + two(d.d) !== g.date) { for (const ch of WAYS) if (['pending', 'retry'].includes(g[ch].status)) await setPart(g, ch, { status: 'skipped', note: 'Date of birth changed.' }); }
+                else for (const ch of WAYS) await sendOne(ch, g, user, s, state);
+            } else for (const ch of WAYS) if (['pending', 'retry', 'sending'].includes(g[ch].status)) {
                 if (late && g[ch].status !== 'sending') missed++;
                 await setPart(g, ch, g[ch].status === 'sending' ? { status: 'unknown' } : { status: late ? 'missed' : 'skipped', note: late ? (g[ch].note || 'Not sent before 8 pm on the day.') : 'Account closed or suspended.' });
             }
-            if (!['sms', 'email'].some(ch => ['pending', 'retry', 'sending'].includes(g[ch].status))) await Greeting.updateOne({ key: g.key }, { $set: { open: false } });
+            if (!WAYS.some(ch => ['pending', 'retry', 'sending'].includes(g[ch].status))) await Greeting.updateOne({ key: g.key }, { $set: { open: false } });
         }
         // One message a day to staff, only when they need to act
         const why = [];
@@ -290,26 +305,26 @@ module.exports = function installBirthdays(deps) {
     // ---- Admin Console ----
     async function overview() {
         const s = await getSettings(), t = now(), ends = [], days = [];
-        for (let k = 0; k < 7; k++) { const p = localParts(new Date(t.getTime() + k * DAY), 'Africa/Lagos'); const e = dobEndings(p.year, p.month, p.day); ends.push(...e); days.push({ date: p.year + '-' + two(p.month) + '-' + two(p.day), ends: e, count: 0, sms: 0, email: 0 }); }
-        const reach = { users: await User.countDocuments({ suspended: { $ne: true } }), sms: 0, email: 0, unconfirmed: 0 };
+        for (let k = 0; k < 7; k++) { const p = localParts(new Date(t.getTime() + k * DAY), 'Africa/Lagos'); const e = dobEndings(p.year, p.month, p.day); ends.push(...e); days.push({ date: p.year + '-' + two(p.month) + '-' + two(p.day), ends: e, count: 0, sms: 0, email: 0, app: 0 }); }
+        const reach = { users: await User.countDocuments({ suspended: { $ne: true } }), push: await User.countDocuments({ suspended: { $ne: true }, fcmToken: { $gt: '' } }), sms: 0, email: 0, unconfirmed: 0 };
         for await (const u of User.find({ suspended: { $ne: true }, $or: [{ phone: { $gt: '' } }, { 'extraSecurity.phone': { $gt: '' } }, { 'extraSecurity.email': { $gt: '' } }] }).select(FIELDS).lean().cursor()) {
             const c = contactsOf(u, s); if (c.phone && !(u.settings && u.settings.promoSms === false)) reach.sms++; if (c.email) reach.email++; if (c.unconfirmed) reach.unconfirmed++;
         }
         for (const u of await User.find({ suspended: { $ne: true }, xameId: { $ne: TEAM_ID }, dob: { $regex: '^\\d{4}-(' + ends.join('|') + ')$' } }).select(FIELDS).lean()) {
             const day = days.find(d => d.ends.includes(String(u.dob).slice(5))); if (!day || !parseDob(u.dob, Number(day.date.slice(0, 4)))) continue;
-            const c = contactsOf(u, s); day.count++; if (c.phone && !(u.settings && u.settings.promoSms === false)) day.sms++; if (c.email) day.email++;
+            const c = contactsOf(u, s); day.count++; if (c.phone && !(u.settings && u.settings.promoSms === false)) day.sms++; if (c.email) day.email++; if (!appNote(u, Object.assign({}, s, { appOn: true }), u.dob)) day.app++;
         }
-        const recent = (await Greeting.find({ dueAt: { $lte: t } }).sort({ dueAt: -1 }).limit(30).lean()).map(g => ({ xameId: g.xameId, date: g.date, sms: g.sms || {}, email: g.email || {} }));
+        const recent = (await Greeting.find({ dueAt: { $lte: t } }).sort({ dueAt: -1 }).limit(30).lean()).map(g => ({ xameId: g.xameId, date: g.date, sms: g.sms || {}, email: g.email || {}, inapp: g.inapp || {} }));
         const clean = Object.assign({}, s); delete clean.plannedAt; delete clean.alertedOn;
         return { success: true, settings: clean, designs: DESIGNS.map(d => ({ n: d.n, name: d.name, video: Boolean(s.media[d.n] && s.media[d.n].video), card: Boolean(s.media[d.n] && s.media[d.n].card) })),
-            service: { sms: Boolean(sendSms), email: Boolean(sendEmail), emailFrom: Boolean(emailFromReady) }, reach, days: days.map(({ ends: _, ...d }) => d), today: { sms: await sentToday('sms'), email: await sentToday('email') }, recent, page: base + '/birthday/' };
+            service: { app: Boolean(sendApp), sms: Boolean(sendSms), email: Boolean(sendEmail), emailFrom: Boolean(emailFromReady) }, reach, days: days.map(({ ends: _, ...d }) => d), today: { sms: await sentToday('sms'), email: await sentToday('email'), app: await sentToday('inapp') }, recent, page: base + '/birthday/' };
     }
     const guard = fn => async (req, res) => { if (!verifyAdminSecret(req, res)) return; try { await fn(req, res); } catch (e) { console.error('XAMEPAGE_BIRTHDAYS_V1 admin:', e.message); if (!res.headersSent) res.status(500).json({ success: false, message: e.message }); } };
     const bad = (res, message) => res.status(400).json({ success: false, message });
     app.get('/api/admin/birthdays', guard(async (req, res) => res.json(await overview())));
     app.post('/api/admin/birthdays', guard(async (req, res) => {
         const b = req.body || {}, cur = await getSettings(), set = {};
-        for (const k of ['enabled', 'smsOn', 'emailOn', 'includeUnconfirmed']) if (typeof b[k] === 'boolean') set[k] = b[k];
+        for (const k of ['enabled', 'smsOn', 'emailOn', 'includeUnconfirmed', 'appOn', 'appNewYear']) if (typeof b[k] === 'boolean') set[k] = b[k];
         for (const [k, lo, hi, what] of [['sendHour', 6, 18, 'The sending hour'], ['maxSmsPerDay', 0, 100000, 'The SMS limit'], ['maxEmailsPerDay', 0, 1000000, 'The email limit']]) if (b[k] !== undefined) {
             if (!Number.isInteger(b[k]) || b[k] < lo || b[k] > hi) return bad(res, what + ' must be a whole number from ' + lo + ' to ' + hi + '.'); set[k] = b[k];
         }
@@ -317,15 +332,15 @@ module.exports = function installBirthdays(deps) {
             if (!Array.isArray(b.testUserIds) || b.testUserIds.length > 50 || b.testUserIds.some(x => !/^\w{6,20}$/.test(String(x)))) return bad(res, 'Check the test accounts: up to 50 XameIDs separated by commas.');
             set.testUserIds = [...new Set(b.testUserIds.map(String))];
         }
-        for (const [k, max, what] of [['smsText', 200, 'The SMS'], ['emailSubject', 120, 'The email subject'], ['emailMessage', 1200, 'The email message']]) if (b[k] !== undefined) {
+        for (const [k, max, what] of [['smsText', 200, 'The SMS'], ['emailSubject', 120, 'The email subject'], ['emailMessage', 1200, 'The email message'], ['appText', 1200, 'The in-app message']]) if (b[k] !== undefined) {
             const v = String(b[k]).replace(/\r/g, '').trim(); if (!v || v.length > max || (k === 'emailSubject' && /\n/.test(v))) return bad(res, what + ' must have 1 to ' + max + ' characters.'); set[k] = v;
         }
         if (set.smsText !== undefined) { const sample = plain(fill(set.smsText, 'A'.repeat(20))); if (!GSM.test(sample)) return bad(res, 'Remove emojis and special symbols from the SMS. They double its price.'); if (sample.length > 160) return bad(res, 'The SMS is ' + (sample.length - 160) + ' characters too long. It must fit one SMS with a 20-letter name.'); }
         const next = Object.assign({}, cur, set);
-        if (next.enabled && !next.smsOn && !next.emailOn) return bad(res, 'Switch on SMS or email first.');
-        if (next.enabled && next.emailOn && !readyDesigns(next).length) return bad(res, 'Upload at least one birthday card first, or switch email off.');
+        if (next.enabled && !next.smsOn && !next.emailOn && !next.appOn) return bad(res, 'Switch on at least one way to send first.');
+        if (next.enabled && (next.emailOn || next.appOn) && !readyDesigns(next).length) return bad(res, 'Upload at least one birthday card first.');
         await Setting.updateOne({ key: 'main' }, { $set: Object.assign(set, { updatedAt: now() }), $unset: { plannedAt: 1 } }, { upsert: true });
-        await adminLog(req, 'birthdays-settings', { enabled: next.enabled, smsOn: next.smsOn, emailOn: next.emailOn, maxSmsPerDay: next.maxSmsPerDay, maxEmailsPerDay: next.maxEmailsPerDay });
+        await adminLog(req, 'birthdays-settings', { enabled: next.enabled, smsOn: next.smsOn, emailOn: next.emailOn, appOn: next.appOn, maxSmsPerDay: next.maxSmsPerDay, maxEmailsPerDay: next.maxEmailsPerDay });
         res.json(await overview());
     }));
     const multer = deps.multer || require('multer');
@@ -357,7 +372,8 @@ module.exports = function installBirthdays(deps) {
         out.sms = !sendSms && req.body.sms ? 'SMS is not set up on the server' : await tell(req.body.sms === true, c.phone, maskPhone(c.phone), () => sendSms(c.phone, smsBody(s.smsText, friendlyName(user))));
         const ready = readyDesigns(s), pick = ready.includes(n) ? n : pickDesign(id, now().getUTCFullYear(), ready);
         out.email = !sendEmail && req.body.email ? 'Email is not set up on the server' : req.body.email && !pick ? 'upload the cards first' : await tell(req.body.email === true, c.email, maskEmail(c.email), () => sendEmail(Object.assign({ to: c.email }, buildEmail(s, user, pick)), 'birthday-test-' + crypto.randomUUID()));
-        await adminLog(req, 'birthdays-test', { xameId: id, sms: out.sms, email: out.email });
+        out.app = !req.body.app ? 'not asked for' : !sendApp ? 'In-app is not set up on the server' : !pick ? 'upload the cards first' : await appGo(user, s, pick, 'birthday-test-' + crypto.randomUUID()).then(how => 'sent. ' + how, e => 'failed: ' + String(e.message || e).slice(0, 200));
+        await adminLog(req, 'birthdays-test', { xameId: id, sms: out.sms, email: out.email, app: out.app });
         res.json({ success: true, result: out });
     }));
     console.log('XAMEPAGE_BIRTHDAYS_V1 ready');

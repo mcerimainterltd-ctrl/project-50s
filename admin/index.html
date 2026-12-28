@@ -861,7 +861,7 @@
   <div id="tab-birthdays" class="content hidden">
     <div class="card">
       <div class="sl">BIRTHDAY GREETINGS</div>
-      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">On each user's birthday the server sends one SMS to their OTP phone and one animated card to their OTP email, in the morning where they live. Each goes out once a year.</p>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">On each user's birthday the server sends an in-app message from the official XamePage account, one animated card to their OTP email and one SMS to their OTP phone, in the morning where they live. Each goes out once a year.</p>
       <div class="field"><label class="label" for="bd-secret">Admin secret</label>
         <input type="password" id="bd-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')bdLoad()"></div>
       <button class="btn btn-primary" onclick="bdLoad()">Load</button>
@@ -881,17 +881,21 @@
         <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Goes to one account now, whatever its birthday. Uses the last saved words.</p>
         <div class="field"><label class="label" for="bd-testId">XameID</label><input id="bd-testId" class="input mono" autocomplete="off"></div>
         <div class="field"><label class="label" for="bd-testCard">Card</label><select id="bd-testCard" class="input"></select></div>
-        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-testEmail" checked> Email</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-testApp" checked> In-app message</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-testEmail"> Email</label>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="bd-testSms"> SMS (costs one real SMS)</label>
         <button class="btn btn-primary btn-full" id="bd-test" onclick="bdTest()">Send test</button>
         <div id="bd-testMsg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6"></div>
       </div>
       <div class="card">
         <div class="sl">3. SETTINGS</div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-appOn"> Send the in-app message</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-appNewYear"> In-app: include 1 January birthdays</label>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-emailOn"> Send the email card</label>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="bd-smsOn"> Send the SMS</label>
         <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="bd-includeUnconfirmed"> Also text OTP numbers never confirmed by code</label>
         <div class="field"><label class="label" for="bd-smsText">SMS words ({name} becomes the first name)</label><textarea id="bd-smsText" rows="4" class="input" style="resize:vertical;font-family:inherit" oninput="bdCount()"></textarea><div id="bd-count" style="font-size:12px;color:#9CA3AF;margin-top:6px"></div></div>
+        <div class="field"><label class="label" for="bd-appText">In-app message</label><textarea id="bd-appText" rows="5" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
         <div class="field"><label class="label" for="bd-emailSubject">Email subject</label><input id="bd-emailSubject" class="input"></div>
         <div class="field"><label class="label" for="bd-emailMessage">Email message</label><textarea id="bd-emailMessage" rows="5" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
         <div class="field"><label class="label" for="bd-sendHour">Send from this hour, user's local time (6 to 18)</label><input id="bd-sendHour" type="number" min="6" max="18" step="1" class="input"></div>
@@ -1414,7 +1418,7 @@ async function stSave() {
 }
 // XAMEPAGE_BIRTHDAYS_ADMIN_V1: birthday greetings
 const bdEl = id => document.getElementById('bd-' + id);
-const BD_NUM = ['sendHour', 'maxSmsPerDay', 'maxEmailsPerDay'], BD_TICK = ['emailOn', 'smsOn', 'includeUnconfirmed'], BD_TEXT = ['smsText', 'emailSubject', 'emailMessage'];
+const BD_NUM = ['sendHour', 'maxSmsPerDay', 'maxEmailsPerDay'], BD_TICK = ['appOn', 'appNewYear', 'emailOn', 'smsOn', 'includeUnconfirmed'], BD_TEXT = ['appText', 'smsText', 'emailSubject', 'emailMessage'];
 let bdWasEnabled = false, bdLoaded = null;
 function bdSay(t) { bdEl('msg').textContent = t; bdEl('msg').scrollIntoView({ block: 'center' }); }
 async function bdCall(path, body) {
@@ -1444,11 +1448,11 @@ function bdShow(r) {
   BD_NUM.concat(BD_TEXT).forEach(k => bdEl(k).value = s[k]); BD_TICK.forEach(k => bdEl(k).checked = s[k] === true);
   bdEl('testers').value = s.testUserIds.join(', '); bdEl('enabled').checked = bdWasEnabled = s.enabled === true;
   const word = d => d.count === 1 ? '1 birthday' : d.count + ' birthdays';
-  bdLines('days', r.days.map(d => new Date(d.date.replace(/\b(\d)\b/g, '0$1') + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) + ': ' + word(d) + (d.count ? ' (' + d.sms + ' by SMS, ' + d.email + ' by email)' : ''))
-    .concat(['', r.reach.users + ' users: ' + r.reach.sms + ' can get the SMS, ' + r.reach.email + ' can get the email.', r.reach.unconfirmed ? r.reach.unconfirmed + ' have an OTP number never confirmed by code.' : '', 'Sent today: ' + r.today.sms + ' SMS, ' + r.today.email + ' emails.', r.service.sms ? '' : '⚠️ SMS is not set up on the server.', r.service.email ? '' : r.service.emailFrom ? '⚠️ Email is not set up on the server.' : '⚠️ RESEND_FROM_EMAIL is not set on Render, so emails cannot reach users.'].filter((t, i) => t || i === 0)));
+  bdLines('days', r.days.map(d => new Date(d.date.replace(/\b(\d)\b/g, '0$1') + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) + ': ' + word(d) + (d.count ? ' (' + d.app + ' in-app, ' + d.sms + ' by SMS, ' + d.email + ' by email)' : ''))
+    .concat(['', r.reach.users + ' users: ' + r.reach.sms + ' can get the SMS, ' + r.reach.email + ' can get the email.', 'In-app reaches every XamePage user; ' + r.reach.push + ' can also get a phone notification.', r.reach.unconfirmed ? r.reach.unconfirmed + ' have an OTP number never confirmed by code.' : '', 'Sent today: ' + r.today.app + ' in-app, ' + r.today.sms + ' SMS, ' + r.today.email + ' emails.', r.service.sms ? '' : '⚠️ SMS is not set up on the server.', r.service.email ? '' : r.service.emailFrom ? '⚠️ Email is not set up on the server.' : '⚠️ RESEND_FROM_EMAIL is not set on Render, so emails cannot reach users.'].filter((t, i) => t || i === 0)));
   bdCards(r); bdCount();
   const W = { sent: '✅ sent', pending: '⏳ waiting', retry: '⏳ will try again', sending: '⏳ sending', skipped: '➖ skipped', failed: '❌ failed', missed: '❌ missed', unknown: '❔ not certain' }, one = p => (W[p.status] || p.status || '') + (p.shown ? ' ' + p.shown : '') + (p.note ? ' (' + p.note + ')' : '');
-  bdLines('recent', r.recent.length ? r.recent.map(g => g.date + ' · ' + g.xameId + ' · SMS ' + one(g.sms) + ' · Email ' + one(g.email)) : ['None yet.']);
+  bdLines('recent', r.recent.length ? r.recent.map(g => g.date + ' · ' + g.xameId + ' · In-app ' + one(g.inapp) + ' · SMS ' + one(g.sms) + ' · Email ' + one(g.email)) : ['None yet.']);
   bdEl('body').classList.remove('hidden'); bdEl('body').style.display = 'flex';
 }
 const bdState = r => r.settings.enabled ? 'On for ALL users.' : r.settings.testUserIds.length ? 'On for test accounts only.' : 'Off.';
@@ -1456,7 +1460,7 @@ async function bdLoad() { bdEl('msg').textContent = 'Loading...'; const r = awai
 async function bdSave() {
   if (!bdLoaded) return bdSay('Tap Load first.');
   const enabled = bdEl('enabled').checked;
-  if (enabled && !bdWasEnabled && !confirm('Turn birthday greetings on for ALL users? Real SMS and emails will go out, starting with today\'s birthdays. Continue?')) return;
+  if (enabled && !bdWasEnabled && !confirm('Turn birthday greetings on for ALL users? Real greetings will go out, starting with today\'s birthdays. Continue?')) return;
   const body = { enabled, testUserIds: bdEl('testers').value.split(',').map(x => x.trim()).filter(Boolean) };
   BD_NUM.forEach(k => body[k] = Number(bdEl(k).value)); BD_TICK.forEach(k => body[k] = bdEl(k).checked); BD_TEXT.forEach(k => body[k] = bdEl(k).value);
   bdEl('save').disabled = true; const r = await bdCall('', body); bdEl('save').disabled = false;
@@ -1474,10 +1478,10 @@ async function bdUpload() {
   if (saved === list.length) { bdEl('files').value = ''; bdSay('All ' + saved + ' files saved.'); } else if (r) bdSay(saved + ' of ' + list.length + ' files saved.' + (refused.length ? ' Not a card file: ' + refused.join(', ') : ' Upload the rest again.'));
 }
 async function bdTest() {
-  const xameId = bdEl('testId').value.trim(), sms = bdEl('testSms').checked, email = bdEl('testEmail').checked;
-  if (!xameId) return (bdEl('testMsg').textContent = 'Enter a XameID.'); if (!sms && !email) return (bdEl('testMsg').textContent = 'Tick Email or SMS.');
-  bdEl('test').disabled = true; bdEl('testMsg').textContent = 'Sending...'; const r = await bdCall('/test', { xameId, sms, email, design: Number(bdEl('testCard').value) }); bdEl('test').disabled = false;
-  bdEl('testMsg').textContent = r ? (email ? 'Email: ' + r.result.email + '. ' : '') + (sms ? 'SMS: ' + r.result.sms + '.' : '') : 'Not sent. The reason is at the top of this tab.';
+  const xameId = bdEl('testId').value.trim(), sms = bdEl('testSms').checked, email = bdEl('testEmail').checked, app = bdEl('testApp').checked;
+  if (!xameId) return (bdEl('testMsg').textContent = 'Enter a XameID.'); if (!sms && !email && !app) return (bdEl('testMsg').textContent = 'Tick at least one way to send.');
+  bdEl('test').disabled = true; bdEl('testMsg').textContent = 'Sending...'; const r = await bdCall('/test', { xameId, sms, email, app, design: Number(bdEl('testCard').value) }); bdEl('test').disabled = false;
+  bdEl('testMsg').textContent = r ? (app ? 'In-app: ' + r.result.app + ' ' : '') + (email ? 'Email: ' + r.result.email + '. ' : '') + (sms ? 'SMS: ' + r.result.sms + '.' : '') : 'Not sent. The reason is at the top of this tab.';
 }
 // XAMEPAY_KOLO_ADMIN_V1: personal savings
 const KO_NUM = ['feePercent', 'minSweep', 'maxSweep', 'earlyBreakFeePercent', 'maxActivePerUser'];

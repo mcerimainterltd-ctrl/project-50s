@@ -17121,6 +17121,25 @@ try {
             const r = await _fpResend.emails.send({ from: 'XamePage <' + bdAddr + '>', ...mail }, { idempotencyKey: key });
             if (r && r.error) throw Object.assign(new Error(r.error.message || 'email failed'), { name: r.error.name, statusCode: r.error.statusCode });
         } : null,
+        sendApp: async ({ user, id, text, video }) => { // XAMEPAGE_BIRTHDAYS_APP_V1: same steps as an official video broadcast, for one user
+            const from = '058000000001', ts = Date.now(), file = { url: video, name: 'media', type: 'video/mp4' };
+            const list = [{ messageId: id + '-video', ts, file }, { messageId: id + '-text', ts: ts + 1 }];
+            for (const m of list) await Message.updateOne({ messageId: m.messageId }, { $setOnInsert: { ...m, senderId: from, recipientId: user.xameId, text } }, { upsert: true });
+            const socketId = findSocketId(user.xameId);
+            if (socketId) {
+                for (const m of list) {
+                    io.to(socketId).emit('receive-message', { senderId: from, message: { id: m.messageId, senderId: from, text, ts: m.ts, status: 'delivered', ...(m.file && { fileUrl: video, fileMime: file.type, file }) } });
+                    io.to(socketId).emit('new_message_count', { senderId: from });
+                }
+                await Message.updateMany({ messageId: { $in: list.map(m => m.messageId) } }, { $set: { status: 'delivered' } });
+                return 'Delivered in the app.';
+            }
+            if (!user.fcmToken || !admin.apps.length) return 'Waiting in the app, no phone notification possible.';
+            try {
+                await admin.messaging().send({ token: user.fcmToken, android: { priority: 'high' }, data: { type: 'message', senderId: from, senderName: 'XamePage', message: text.slice(0, 200), messageId: id + '-text' } });
+                return 'In the app, with a phone notification.';
+            } catch (e) { return 'Waiting in the app, the phone notification failed.'; }
+        },
         upload: (bytes, name) => uploadToImageKit(bytes, name, 'birthdays'),
         verifyAdminSecret: (...a) => verifyAdminSecret(...a), adminLog: (...a) => xtAdminLog(...a),
         alertStaff: text => { for (const id of xtAdminAlertIds()) xtNotify(id, text).catch(() => {}); },
