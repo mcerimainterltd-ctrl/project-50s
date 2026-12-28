@@ -40,10 +40,11 @@ module.exports = function installSupport(deps) {
     // What the server itself knows about a payment. Nothing here is taken from the app except the reference.
     async function payment(xameId, ref) {
         if (!ref) return null;
-        const w = await Wallet.findOne({ xameId, 'transactions.ref': ref }).select({ currency: 1, transactions: { $elemMatch: { ref } } }).lean(), x = w && w.transactions && w.transactions[0];
+        // XAMEPAY_TRANSFER_ALERTS_V1: the history page sends the entry's own id, or Flutterwave's number, instead of our reference
+        const w = await Wallet.findOne({ xameId }).select('currency transactions').lean(), x = w && (w.transactions || []).find(y => [y.ref, y.id, y.flwRef, y._id].some(v => v && String(v) === ref));
         if (!x) return { ref, found: false };
         const acct = x.recipientAccountNumber || x.accountNumber || '';
-        return { ref, found: true, label: x.label || '', amount: x.amount, fee: x.fee || 0, type: x.type, status: x.status || '', currency: x.currency || w.currency || 'NGN', at: x.ts,
+        return { ref: x.ref || ref, found: true, label: x.label || '', amount: x.amount, fee: x.fee || 0, type: x.type, status: x.status || '', currency: x.currency || w.currency || 'NGN', at: x.ts,
             to: x.recipientName || '', bank: x.recipientBankName || x.bankName || '', last4: acct ? String(acct).slice(-4) : '' };
     }
     async function tellStaff(id, text) {

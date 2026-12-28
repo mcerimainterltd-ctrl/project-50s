@@ -14406,9 +14406,11 @@ async function finalizeWalletTransfer(userId, reference, outcome) {
 
     const session = await mongoose.startSession();
     let result = null;
+    let changed = false; // XAMEPAY_TRANSFER_ALERTS_V1
 
     try {
         await session.withTransaction(async () => {
+            changed = false;
             const now = new Date();
             const nextStatus = outcome;
             const transfer = await WalletTransferLedger.findOneAndUpdate(
@@ -14462,8 +14464,11 @@ async function finalizeWalletTransfer(userId, reference, outcome) {
             }
 
             result = transfer;
+            changed = true;
         });
 
+        // XAMEPAY_TRANSFER_ALERTS_V1: only after the refund is saved, and only once
+        if (changed && outcome === 'refunded' && app.locals.xamepayTransferRefunded) app.locals.xamepayTransferRefunded(result);
         return result;
     } finally {
         await session.endSession();
@@ -17078,6 +17083,19 @@ try {
         requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_NOTICES_V1 not loaded:', e.message); }
+
+// XAMEPAY_TRANSFER_ALERTS_V1: messages about failed and unfinished transfers (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-transfer-alerts')({ app, mongoose, Ledger: WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID, staffIds: () => xtAdminAlertIds(),
+        notify: async items => { if (!app.locals.xamepayNotify) throw new Error('notifications are not set up'); return app.locals.xamepayNotify(items); },
+        readProvider: async id => {
+            if (!FLW_SECRET) return '';
+            const r = await fetch('https://api.flutterwave.com/v3/transfers/' + encodeURIComponent(String(id)), { headers: { Authorization: `Bearer ${FLW_SECRET}`, Accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+            const j = await r.json().catch(() => null);
+            return (j && j.data && j.data.complete_message) || '';
+        },
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAY_TRANSFER_ALERTS_V1 not loaded:', e.message); }
 
 // XAMEPAY_SETTLEMENT_V1: XamePage margin accounts (own file). A problem in that file cannot stop the server from starting.
 try {
