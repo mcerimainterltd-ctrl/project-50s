@@ -83,7 +83,7 @@ module.exports = function installNotices(deps) {
             });
             for (const r of g.rounds) for (const p of r.payments.filter(x => left(x) > 0)) {
                 const wait = Math.min(g.graceDays, g.frequency === 'daily' ? 1 : g.graceDays) * DAY_MS, end = new Date(Math.min(new Date(r.dueAt).getTime() + wait, new Date(g.collectAt).getTime()));
-                if (r.status === 'open' && now - new Date(r.dueAt) > 10 * 60 * 1000) add(p.userId, 'p' + r.n + ':late', 'Payment not made', naira(left(p)) + ' for ' + g.name + ' could not be taken. Add money by ' + day(end) + ', or this payment is skipped and you collect less.');
+                if (r.status === 'open' && now - new Date(r.dueAt) > 10 * 60 * 1000) add(p.userId, 'p' + r.n + ':late', 'Payment not made', naira(left(p)) + ' for ' + g.name + ' could not be taken. ' + (g.keepTrying ? 'Add money and it will be saved for you. We try every hour until collection day, ' + day(g.collectAt) + '.' : 'Add money by ' + day(end) + ', or this payment is skipped and you collect less.'));
                 if (r.status === 'closed' && recent(r.paidOutAt)) add(p.userId, 'p' + r.n + ':skipped', 'Payment skipped', 'Payment ' + r.n + ' for ' + g.name + ' was not made. Your savings so far are safe.');
             }
             const c = new Date(g.collectAt);
