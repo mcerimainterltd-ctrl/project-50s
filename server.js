@@ -17213,6 +17213,34 @@ try {
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAGE_BIRTHDAYS_V1 not loaded:', e.message); }
 
+// XAMEPAGE_SEASONS_V1: season greetings, sent by themselves every year (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepage-seasons')({ app, mongoose, User, linkSecret: () => process.env.ADMIN_SECRET,
+        sendApp: async ({ user, id, text, media, mime }) => { // the video or picture, then the words, as official broadcasts do
+            const from = '058000000001', ts = Date.now(), file = media ? { url: media, name: 'media', type: mime } : null, video = file && mime.startsWith('video/');
+            const list = !file ? [{ messageId: id, ts }] : video ? [{ messageId: id, ts, file }, { messageId: id + '-text', ts: ts + 1 }] : [{ messageId: id, ts, file }];
+            for (const m of list) await Message.updateOne({ messageId: m.messageId }, { $setOnInsert: { ...m, senderId: from, recipientId: user.xameId, text } }, { upsert: true });
+            const socketId = findSocketId(user.xameId);
+            if (socketId) {
+                for (const m of list) {
+                    io.to(socketId).emit('receive-message', { senderId: from, message: { id: m.messageId, senderId: from, text, ts: m.ts, status: 'delivered', ...(m.file && { fileUrl: media, fileMime: mime, file }) } });
+                    io.to(socketId).emit('new_message_count', { senderId: from });
+                }
+                await Message.updateMany({ messageId: { $in: list.map(m => m.messageId) } }, { $set: { status: 'delivered' } });
+                return 'Delivered in the app.';
+            }
+            if (!user.fcmToken || !admin.apps.length) return 'Waiting in the app, no phone notification possible.';
+            try {
+                await admin.messaging().send({ token: user.fcmToken, android: { priority: 'high' }, data: { type: 'message', senderId: from, senderName: 'XamePage', message: text.slice(0, 200), messageId: list[list.length - 1].messageId } });
+                return 'In the app, with a phone notification.';
+            } catch (e) { return 'Waiting in the app, the phone notification failed.'; }
+        },
+        upload: (bytes, name, mime) => uploadToImageKit(bytes, name, 'seasons', null, mime),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), adminLog: (...a) => xtAdminLog(...a),
+        alertStaff: text => { for (const id of xtAdminAlertIds()) xtNotify(id, text).catch(() => {}); },
+        withJobLock: (...a) => withJobLock(...a) });
+} catch (e) { console.error('XAMEPAGE_SEASONS_V1 not loaded:', e.message); }
+
 // XAMEPAY_KOLO_V1: personal savings (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-kolo')({ app, mongoose, Wallet, PlatformRevenue, platformWalletId: PLATFORM_WALLET_ID,

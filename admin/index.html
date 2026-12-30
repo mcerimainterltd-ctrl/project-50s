@@ -261,6 +261,7 @@
     <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
     <button class="tab" onclick="switchTab('kolo',this)" id="kolo-tab">🐷 Kolo</button>
     <button class="tab" onclick="switchTab('birthdays',this)" id="birthdays-tab">🎂 Birthdays</button>
+    <button class="tab" onclick="switchTab('seasons',this)" id="seasons-tab">🎉 Seasons</button>
     <button class="tab" onclick="switchTab('support',this)" id="support-tab">🎧 Support</button>
   </div>
 
@@ -922,6 +923,63 @@
         <div id="su-replymsg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6;overflow-wrap:anywhere"></div></div>
     </div>
   </div>
+  <!-- XAMEPAGE_SEASONS_ADMIN_V1 -->
+  <div id="tab-seasons" class="content hidden">
+    <div class="card">
+      <div class="sl">SEASON GREETINGS</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Each user gets one private message from the official XamePage account, at the right time where they live, every year. The dates are worked out for you. A season only goes out after you switch it on.</p>
+      <div class="field"><label class="label" for="se-secret">Admin secret</label>
+        <input type="password" id="se-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')seLoad()"></div>
+      <button class="btn btn-primary" onclick="seLoad()">Load</button>
+      <div id="se-msg" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6"></div>
+    </div>
+    <div id="se-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div id="se-ask"></div>
+      <div id="se-list" style="display:flex;flex-direction:column;gap:16px"></div>
+      <button class="btn btn-primary btn-full" onclick="seEdit('')">+ Create your own season</button>
+      <div class="card hidden" id="se-edit">
+        <div class="sl" id="se-title"></div>
+        <div id="se-own">
+          <div class="field"><label class="label" for="se-name">Name</label><input id="se-name" class="input" maxlength="60" placeholder="XamePage anniversary"></div>
+          <div class="field"><label class="label" for="se-type">When</label><select id="se-type" class="input" onchange="seWhen()"><option value="fixed">Every year, same date</option><option value="nth">Every year, such as 2nd Sunday in May</option><option value="once">Once only</option></select></div>
+          <div class="field" id="se-onceBox"><label class="label" for="se-date">Date</label><input type="date" id="se-date" class="input"></div>
+          <div id="se-yearBox" style="display:flex;gap:8px">
+            <div class="field" style="flex:1;min-width:0" id="se-dayBox"><label class="label" for="se-day">Day</label><select id="se-day" class="input"></select></div>
+            <div class="field" style="flex:1;min-width:0" id="se-nBox"><label class="label" for="se-n">Which</label><select id="se-n" class="input"><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">Last</option></select></div>
+            <div class="field" style="flex:1;min-width:0" id="se-dowBox"><label class="label" for="se-dow">Day</label><select id="se-dow" class="input"></select></div>
+            <div class="field" style="flex:1;min-width:0"><label class="label" for="se-month">Month</label><select id="se-month" class="input"></select></div>
+          </div>
+        </div>
+        <div class="field"><label class="label" for="se-hour">Time, where the user lives</label><select id="se-hour" class="input"></select></div>
+        <div class="field"><label class="label" for="se-text">Message ({name} becomes the first name, {year} the year)</label><textarea id="se-text" rows="7" maxlength="1200" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <div class="field"><label class="label" for="se-audience">Who gets it</label><select id="se-audience" class="input" onchange="seWho()"><option value="all">Everyone</option><option value="only">Only the countries ticked below</option><option value="except">Everyone except the countries ticked below</option><option value="test">My test accounts only</option></select></div>
+        <div id="se-codes" role="group" aria-label="Countries" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:13px;margin-bottom:14px"></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="se-on"> Switched on</label>
+        <button class="btn btn-primary btn-full" id="se-save" onclick="seSave()">Save</button>
+        <div id="se-after">
+          <div style="border-top:1px solid #1F2937;margin:16px 0 12px"></div>
+          <div class="sl">VIDEOS AND PICTURES</div>
+          <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:8px">Add several and they take turns, one each year. A file with a year in its name, such as 2027, is only used that year. With no file, users get the words alone.</p>
+          <div id="se-media"></div>
+          <div class="field" style="margin-top:8px"><label class="label" for="se-file">Add a file (under 30 MB)</label><input type="file" id="se-file" class="input" accept="video/mp4,image/*"></div>
+          <button class="btn btn-ghost btn-full" id="se-up" onclick="seUpload()">Upload</button>
+          <div style="border-top:1px solid #1F2937;margin:16px 0 12px"></div>
+          <div class="sl">SEND A TEST</div>
+          <div class="field"><label class="label" for="se-testId">Your own XameID</label><input id="se-testId" class="input mono" inputmode="numeric" autocomplete="off" placeholder="058..."></div>
+          <button class="btn btn-ghost btn-full" id="se-test" onclick="seTest()">Send me a test</button>
+          <button class="btn btn-danger btn-full" style="margin-top:12px" id="se-del" onclick="seDelete()">Delete this season</button>
+        </div>
+        <div id="se-msg2" role="status" style="margin-top:12px;font-size:13px;color:#D1D5DB;line-height:1.6"></div>
+        <button class="btn btn-ghost btn-full" style="margin-top:12px" onclick="seClose()">Close</button>
+      </div>
+      <div class="card">
+        <div class="sl">TEST ACCOUNTS</div>
+        <div class="field"><label class="label" for="se-testers">XameIDs, separated by commas</label><textarea id="se-testers" rows="2" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <button class="btn btn-ghost" onclick="seTesters()">Save test accounts</button>
+      </div>
+      <div class="card"><div class="sl">LATEST RESULTS</div><div id="se-recent" style="font-size:13px;color:#D1D5DB;line-height:1.8"></div></div>
+    </div>
+  </div>
   <!-- XAMEPAGE_BIRTHDAYS_ADMIN_V1 -->
   <div id="tab-birthdays" class="content hidden">
     <div class="card">
@@ -1137,7 +1195,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays','support'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays','seasons','support'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1545,6 +1603,107 @@ async function suReply(close) {
 async function suClose() { const again = suOpenTicket && suOpenTicket.status === 'closed'; if (!again && !confirm('Close this ticket without telling the user?')) return; await suPost(again ? { reopen: true } : { close: true }); }
 async function suSettings() { const r = await suCall('/settings', { alertIds: suEl('alertIds').value, alertEmail: suEl('alertEmail').value }); if (r) { await suLoad(); suSay('msg', 'Saved.'); } suEl('msg').scrollIntoView({ block: 'center' }); }
 async function suTest() { const r = await suCall('/test', { xameId: suEl('testId').value }); if (r) { suFilter = 'open'; suEl('q').value = ''; await suLoad(); suSay('msg', 'Test ticket ' + r.no + ' made.'); } suEl('msg').scrollIntoView({ block: 'center' }); }
+// XAMEPAGE_SEASONS_ADMIN_V1: season greetings
+const seEl = id => document.getElementById('se-' + id);
+const SE_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], SE_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+let seData = null, seKey = null;
+const seHour = h => h === 0 ? '12:00 midnight' : h < 12 ? h + ':00 am' : (h === 12 ? 12 : h - 12) + ':00 pm';
+function seSay(t, bad) {
+  const box = seEl(seKey === null ? 'msg' : 'msg2'); seEl('msg').textContent = seEl('msg2').textContent = '';
+  box.textContent = t; box.style.color = bad ? '#F87171' : '#D1D5DB'; box.scrollIntoView({ block: 'center' });
+}
+function seNode(tag, text, style) { const n = document.createElement(tag); if (text) n.textContent = text; if (style) n.style.cssText = style; return n; }
+function seButton(text, onclick, label) { const b = seNode('button', text); b.className = 'btn btn-ghost'; b.style.padding = '6px 12px'; b.onclick = onclick; if (label) b.setAttribute('aria-label', label); return b; }
+async function seCall(path, body, btn) {
+  const secret = seEl('secret').value.trim();
+  if (!secret) { seSay('Enter the admin secret first.', true); return null; }
+  if (btn) btn.disabled = true;
+  try {
+    const form = body instanceof FormData, headers = { 'x-admin-secret': secret }; if (body && !form) headers['Content-Type'] = 'application/json';
+    const res = await fetch(SERVER + '/api/admin/seasons' + path, { method: body ? 'POST' : 'GET', headers, body: form ? body : body ? JSON.stringify(body) : undefined }), r = await res.json();
+    if (!r.success) { seSay(r.message || 'That did not work.', true); return null; }
+    if (r.seasons) seShow(r);
+    return r;
+  } catch (e) { seSay('That did not work: ' + e.message, true); return null; }
+  finally { if (btn) btn.disabled = false; }
+}
+function seShow(r) {
+  seData = r;
+  const list = seEl('list'), ask = seEl('ask'); list.textContent = ask.textContent = '';
+  for (const group of ['Religious', 'Social and national', 'Your own']) {
+    const rows = r.seasons.filter(s => s.group === group); if (!rows.length) continue;
+    rows.sort((a, b) => (a.next ? a.next.date : '9') < (b.next ? b.next.date : '9') ? -1 : 1);
+    const card = seNode('div'); card.className = 'card'; card.appendChild(seNode('div', group.toUpperCase())).className = 'sl';
+    for (const s of rows) {
+      const row = seNode('div', '', 'display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid #1F2937'), info = seNode('div', '', 'min-width:0;line-height:1.5');
+      info.appendChild(seNode('div', s.name, 'font-size:14px;font-weight:600'));
+      info.appendChild(seNode('div', s.next ? (s.next.about ? 'about ' : '') + s.next.label + ', ' + seHour(s.hour) : 'Finished', 'font-size:13px;color:#9CA3AF'));
+      info.appendChild(seNode('div', (s.enabled ? '✅ On' : '⬜ Off') + ' · ' + s.reach + ' users · ' + (s.next && s.next.media ? '🎬 ready' : 'words only'), 'font-size:13px;color:' + (s.enabled ? '#34D399' : '#9CA3AF')));
+      row.appendChild(info); row.appendChild(seButton('Edit', () => seEdit(s.key), 'Edit ' + s.name)); card.appendChild(row);
+      if (s.ask && s.enabled) {
+        const q = seNode('div', '', 'margin-bottom:12px;border-color:#92400E'); q.className = 'card';
+        q.appendChild(seNode('div', '🌙 ' + s.name + (s.ask.chosen ? ': date confirmed' : ': which day is it?'), 'font-weight:600;margin-bottom:6px'));
+        q.appendChild(seNode('p', s.ask.chosen ? 'You can still change it until the greeting starts going out.' : 'It depends on the moon sighting. With no answer it goes out on ' + s.ask.days[1].label + '.', 'font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:10px'));
+        const two = seNode('div', '', 'display:flex;gap:8px;flex-wrap:wrap');
+        s.ask.days.forEach(d => { const b = seButton((s.ask.chosen === d.date ? '✅ ' : '') + d.label, async () => { if (confirm(s.name + ' is on ' + d.label + '?') && await seCall('/confirm', { key: s.key, occ: s.ask.occ, date: d.date }, b)) seSay(s.name + ' is set for ' + d.label + '.'); }); two.appendChild(b); });
+        q.appendChild(two); ask.appendChild(q);
+      }
+    }
+    list.appendChild(card);
+  }
+  seEl('testers').value = r.testUserIds.join(', ');
+  const rec = seEl('recent'); rec.textContent = '';
+  const lines = r.recent.map(x => { const c = x.counts, wait = c.pending + c.retry + c.sending, lost = c.failed + c.missed; return x.date + ' · ' + x.name + ' · ' + c.sent + ' sent' + (wait ? ', ' + wait + ' waiting' : '') + (lost ? ', ' + lost + ' not reached' : '') + (c.skipped ? ', ' + c.skipped + ' skipped' : ''); });
+  (lines.length ? lines : ['None yet.']).concat(r.users + ' users. ' + r.noPhone + ' have no phone number saved, so they get Nigeria time and are left out of "only" lists. ' + r.stopped + ' turned season greetings off.').forEach(t => rec.appendChild(seNode('div', t)));
+  if (seKey) seFiles();
+  seEl('body').classList.remove('hidden'); seEl('body').style.display = 'flex';
+}
+async function seLoad() { seClose(); const r = await seCall(''); if (r) seSay('Loaded. ' + r.seasons.filter(s => s.enabled).length + ' of ' + r.seasons.length + ' seasons are on.'); }
+function seWhen() {
+  const t = seEl('type').value, show = (id, on) => seEl(id).style.display = on ? 'flex' : 'none';
+  show('onceBox', t === 'once'); show('yearBox', t !== 'once'); show('dayBox', t === 'fixed'); show('nBox', t === 'nth'); show('dowBox', t === 'nth');
+}
+function seWho() { seEl('codes').style.display = ['only', 'except'].includes(seEl('audience').value) ? 'grid' : 'none'; }
+function seFill(id, items) { const s = seEl(id); if (!s.options.length) items.forEach(([v, t]) => { const o = seNode('option', t); o.value = v; s.appendChild(o); }); }
+function seFiles() {
+  const s = seData.seasons.find(x => x.key === seKey), box = seEl('media'); box.textContent = ''; if (!s) return;
+  if (!s.media.length) box.appendChild(seNode('div', 'None yet.', 'font-size:13px;color:#9CA3AF'));
+  s.media.forEach(m => {
+    const row = seNode('div', '', 'display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;font-size:13px'); row.appendChild(seNode('div', (m.type.startsWith('video') ? '🎬 ' : '🖼️ ') + m.name + (m.year ? ' (' + m.year + ' only)' : ''), 'min-width:0;overflow-wrap:anywhere'));
+    const b = seButton('Remove', async () => { if (confirm('Remove ' + m.name + '?') && await seCall('/media/remove', { key: seKey, id: m.id }, b)) seSay('Removed.'); }, 'Remove ' + m.name); row.appendChild(b); box.appendChild(row);
+  });
+}
+function seEdit(key) {
+  const s = seData.seasons.find(x => x.key === key) || { name: '', custom: true, rule: { type: 'fixed', m: 1, d: 1 }, hour: 9, audience: 'all', codes: [], enabled: false, media: [], text: 'Hello {name}!\n\n\n\nFrom all of us at XamePage, XamePay and XameTel.' }, r = s.rule;
+  seKey = key;
+  seFill('month', SE_MONTHS.map((n, i) => [i + 1, n])); seFill('dow', SE_DAYS.map((n, i) => [i, n])); seFill('day', Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)])); seFill('hour', Array.from({ length: 21 }, (_, i) => [i, seHour(i)]));
+  seEl('title').textContent = key ? s.name.toUpperCase() : 'YOUR OWN SEASON'; seEl('own').style.display = s.custom ? 'block' : 'none';
+  seEl('name').value = s.name; seEl('type').value = s.custom ? r.type : 'fixed'; seEl('month').value = r.m || 1; seEl('day').value = r.d || 1; seEl('n').value = r.n || 1; seEl('dow').value = r.dow || 0; seEl('date').value = r.date || ''; seWhen();
+  seEl('hour').value = s.hour; seEl('text').value = s.text; seEl('audience').value = s.audience; seEl('on').checked = s.enabled;
+  const box = seEl('codes'); box.textContent = '';
+  seData.countries.forEach(c => { const l = seNode('label', '', 'display:flex;gap:6px;align-items:center;min-width:0'), i = seNode('input'); i.type = 'checkbox'; i.value = c.code; i.checked = s.codes.includes(c.code); l.appendChild(i); l.appendChild(seNode('span', c.name)); box.appendChild(l); }); seWho();
+  seEl('after').style.display = key ? 'block' : 'none'; seEl('del').style.display = s.custom ? '' : 'none'; seEl('msg2').textContent = ''; seEl('file').value = ''; seFiles();
+  seEl('edit').classList.remove('hidden'); seEl('edit').scrollIntoView({ block: 'start' });
+}
+function seClose() { seKey = null; seEl('edit').classList.add('hidden'); }
+async function seSave() {
+  const old = seData.seasons.find(x => x.key === seKey), t = seEl('type').value, num = id => Number(seEl(id).value), enabled = seEl('on').checked;
+  const rule = t === 'once' ? { type: t, date: seEl('date').value } : t === 'nth' ? { type: t, n: num('n'), dow: num('dow'), m: num('month') } : { type: t, m: num('month'), d: num('day') };
+  if (enabled && !(old && old.enabled) && seEl('audience').value !== 'test' && !confirm('Switch this on? Real users will get it' + (old && old.next ? ', next on ' + old.next.label : '') + '. Have you sent yourself a test?')) return;
+  const r = await seCall('/save', { key: seKey, name: seEl('name').value, rule, hour: num('hour'), text: seEl('text').value, audience: seEl('audience').value, codes: [...seEl('codes').querySelectorAll('input:checked')].map(i => i.value), enabled }, seEl('save'));
+  if (!r) return;
+  seEdit(r.key); const s = r.seasons.find(x => x.key === r.key);
+  seSay('Saved. ' + (s.enabled ? 'On: ' + s.reach + ' users, next on ' + (s.next.about ? 'about ' : '') + s.next.label + ' at ' + seHour(s.hour) + '.' : 'Switched off. Add a video, send yourself a test, then switch it on.'));
+}
+async function seUpload() {
+  const f = seEl('file').files[0], b = seEl('up'); if (!f) return seSay('Choose a file first.', true);
+  if (f.size > 30 * 1024 * 1024) return seSay('The file must be under 30 MB.', true);
+  const d = new FormData(); d.append('key', seKey); d.append('file', f, f.name); b.textContent = 'Uploading...';
+  const r = await seCall('/media', d, b); b.textContent = 'Upload'; if (r) { seEl('file').value = ''; seSay('Uploaded.'); }
+}
+async function seTest() { const r = await seCall('/test', { key: seKey, xameId: seEl('testId').value.trim() }, seEl('test')); if (r) seSay(r.message + ' It uses the last saved words.'); }
+async function seTesters() { seClose(); const r = await seCall('/testers', { testUserIds: seEl('testers').value.split(',').map(x => x.trim()).filter(Boolean) }); if (r) seSay('Test accounts saved.'); }
+async function seDelete() { const s = seData.seasons.find(x => x.key === seKey); if (!confirm('Delete "' + s.name + '"?')) return; const k = seKey; if (await seCall('/delete', { key: k }, seEl('del'))) { seClose(); seSay('Deleted.'); } }
 // XAMEPAGE_BIRTHDAYS_ADMIN_V1: birthday greetings
 const bdEl = id => document.getElementById('bd-' + id);
 const BD_NUM = ['sendHour', 'maxSmsPerDay', 'maxEmailsPerDay'], BD_TICK = ['appOn', 'appNewYear', 'emailOn', 'smsOn', 'includeUnconfirmed'], BD_TEXT = ['appText', 'smsText', 'emailSubject', 'emailMessage'];
