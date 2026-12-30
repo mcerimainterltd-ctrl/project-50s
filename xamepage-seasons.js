@@ -3,7 +3,7 @@
 'use strict';
 const crypto = require('crypto');
 const { friendlyName, normPhone, zoneFor, localTime } = require('./xamepage-birthdays');
-const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR, TEAM_ID = '058000000001', LAST_HOUR = 22;
+const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR, TEAM_ID = '058000000001', lastHour = h => h < 20 ? 22 : 24;
 const two = n => String(n).padStart(2, '0');
 const COUNTRIES = { 234: 'Nigeria', 233: 'Ghana', 229: 'Benin', 237: 'Cameroon', 225: "Cote d'Ivoire", 221: 'Senegal', 228: 'Togo', 231: 'Liberia', 232: 'Sierra Leone', 220: 'Gambia', 254: 'Kenya', 255: 'Tanzania', 256: 'Uganda', 250: 'Rwanda',
     251: 'Ethiopia', 260: 'Zambia', 263: 'Zimbabwe', 27: 'South Africa', 20: 'Egypt', 212: 'Morocco', 1: 'USA and Canada', 44: 'United Kingdom', 353: 'Ireland', 33: 'France', 49: 'Germany', 39: 'Italy', 34: 'Spain', 31: 'Netherlands', 32: 'Belgium',
@@ -130,7 +130,7 @@ module.exports = function installSeasons(deps) {
                 const tz = zoneFor((u.extraSecurity && normPhone(u.extraSecurity.phone)) || u.phone);
                 for (const { s, o, run } of due) {
                     if (!fits(s, u, testers)) continue;
-                    const [y, m, d] = o.date.split('-').map(Number), dueAt = localTime(y, m, d, s.hour, tz), endAt = localTime(y, m, d, LAST_HOUR, tz);
+                    const [y, m, d] = o.date.split('-').map(Number), dueAt = localTime(y, m, d, s.hour, tz), endAt = localTime(y, m, d, lastHour(s.hour), tz);
                     if (endAt <= t || dueAt - t > 2 * DAY) continue;
                     if (!(ends.get(run) >= endAt)) ends.set(run, endAt);
                     ops.push({ updateOne: { filter: { key: run + ':' + u.xameId }, update: { $setOnInsert: { season: s.key, occ: o.occ, run, xameId: u.xameId, date: o.date, dueAt, endAt, status: 'pending', attempts: 0, expireAt: new Date(+t + 400 * DAY) } }, upsert: true } });
@@ -164,7 +164,7 @@ module.exports = function installSeasons(deps) {
                 if (claim.modifiedCount !== 1) return;
                 try {
                     if (!s || !s.enabled) return await put({ status: 'skipped', note: 'Switched off.' });
-                    if (new Date(g.endAt) <= t) return await put({ status: 'missed', note: 'Not sent before 10 pm on the day.' });
+                    if (new Date(g.endAt) <= t) return await put({ status: 'missed', note: 'Not sent in time on the day.' });
                     const u = await User.findOne({ xameId: g.xameId }).select(FIELDS).lean();
                     if (!u || u.suspended) return await put({ status: 'skipped', note: 'Account closed or suspended.' });
                     if ((u.blockedUsers || []).includes(TEAM_ID) || await Stop.findOne({ xameId: g.xameId }).lean()) return await put({ status: 'skipped', note: 'The user does not want these messages.' });
@@ -264,7 +264,7 @@ module.exports = function installSeasons(deps) {
         }
         set.text = String(b.text || '').replace(/\r/g, '').trim();
         if (!set.text || set.text.length > 1200) return bad(res, 'The message must have 1 to 1,200 characters.');
-        if (!whole(b.hour, 0, 20)) return bad(res, 'Choose a time from 12 midnight to 8 pm.');
+        if (!whole(b.hour, 0, 23)) return bad(res, 'Choose a time from the list.');
         if (!['all', 'only', 'except', 'test'].includes(b.audience)) return bad(res, 'Choose who gets it.');
         set.hour = b.hour; set.audience = b.audience; set.codes = [...new Set((Array.isArray(b.codes) ? b.codes : []).map(String))].filter(c => COUNTRIES[c]); set.enabled = b.enabled === true;
         if (['only', 'except'].includes(set.audience) && !set.codes.length) return bad(res, 'Choose at least one country.');

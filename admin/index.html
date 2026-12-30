@@ -1676,7 +1676,7 @@ function seFiles() {
 function seEdit(key) {
   const s = seData.seasons.find(x => x.key === key) || { name: '', custom: true, rule: { type: 'fixed', m: 1, d: 1 }, hour: 9, audience: 'all', codes: [], enabled: false, media: [], text: 'Hello {name}!\n\n\n\nFrom all of us at XamePage, XamePay and XameTel.' }, r = s.rule;
   seKey = key;
-  seFill('month', SE_MONTHS.map((n, i) => [i + 1, n])); seFill('dow', SE_DAYS.map((n, i) => [i, n])); seFill('day', Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)])); seFill('hour', Array.from({ length: 21 }, (_, i) => [i, seHour(i)]));
+  seFill('month', SE_MONTHS.map((n, i) => [i + 1, n])); seFill('dow', SE_DAYS.map((n, i) => [i, n])); seFill('day', Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)])); seFill('hour', Array.from({ length: 24 }, (_, i) => [i, seHour(i)]));
   seEl('title').textContent = key ? s.name.toUpperCase() : 'YOUR OWN SEASON'; seEl('own').style.display = s.custom ? 'block' : 'none';
   seEl('name').value = s.name; seEl('type').value = s.custom ? r.type : 'fixed'; seEl('month').value = r.m || 1; seEl('day').value = r.d || 1; seEl('n').value = r.n || 1; seEl('dow').value = r.dow || 0; seEl('date').value = r.date || ''; seWhen();
   seEl('hour').value = s.hour; seEl('text').value = s.text; seEl('audience').value = s.audience; seEl('on').checked = s.enabled;
