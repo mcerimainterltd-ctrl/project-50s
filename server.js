@@ -1518,6 +1518,7 @@ async function processReloadlyAirtimeRequest(req, res, userId, country) {
     return res.status(200).json(walletBillClientResult(ledger));
   }
 
+  rememberNumber({ userId, country, phone, network: '' }); // XAMEPAY_RECENT_NUMBERS_V1
   try {
     ledger = await transitionWalletBill(userId, reference, 'submitted', {
       providerReference: reference, providerStatus: 'submission_started'
@@ -1573,6 +1574,7 @@ async function processReloadlyAirtimeRequest(req, res, userId, country) {
   ).json(walletBillClientResult(ledger));
 }
 
+let rememberNumber = () => {}; // XAMEPAY_RECENT_NUMBERS_V1: set when that file loads
 async function processWalletBillRequest(req, res, serviceType) {
   const body = req.body || {};
   const userId = String(body.userId || '').trim();
@@ -1763,6 +1765,8 @@ async function processWalletBillRequest(req, res, serviceType) {
     }
     return res.status(200).json(walletBillClientResult(ledger));
   }
+
+  if (serviceType !== 'bill') rememberNumber({ userId, country, phone, network: product.network }); // XAMEPAY_RECENT_NUMBERS_V1
 
   // Persist the merchant reference before contacting the provider.
   try {
@@ -17488,6 +17492,11 @@ app.post('/api/wallet/region', async (req, res) => {
 
 // XAMEPAY_NG_NETWORK_V1: if the live lookup fails or is slow, a Nigerian number still gets its network from the NCC number ranges.
 const ngNetwork = require('./xamepay-ng-network');
+// XAMEPAY_RECENT_NUMBERS_V1: numbers recharged before, for buying again (own file).
+try {
+    rememberNumber = require('./xamepay-recent-numbers')({ app, mongoose, Ledger: WalletBillLedger, User, hash: walletBillHash, ngNetwork,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a) }).remember;
+} catch (e) { console.error('XAMEPAY_RECENT_NUMBERS_V1 not loaded:', e.message); }
 async function detectOperator(phone, country) {
     let timer;
     const live = reloadlyRequest('GET', '/operators/auto-detect/phone/' + encodeURIComponent(phone.replace(/^\+/, '')) + '/countries/' + country);
