@@ -17486,6 +17486,20 @@ app.post('/api/wallet/region', async (req, res) => {
     }
 });
 
+// XAMEPAY_NG_NETWORK_V1: if the live lookup fails or is slow, a Nigerian number still gets its network from the NCC number ranges.
+const ngNetwork = require('./xamepay-ng-network');
+async function detectOperator(phone, country) {
+    let timer;
+    const live = reloadlyRequest('GET', '/operators/auto-detect/phone/' + encodeURIComponent(phone.replace(/^\+/, '')) + '/countries/' + country);
+    if (country !== 'NG') return live;
+    try {
+        return await Promise.race([live, new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer in 6 seconds')), 6000); })]);
+    } catch (e) {
+        live.catch(() => {});
+        return { ok: false, status: 0, json: { message: e.message } };
+    } finally { clearTimeout(timer); }
+}
+
 // XAMEPAY_INTL_QUOTE_V1: read-only lookup of the network and accepted amounts for a phone number.
 app.get('/api/wallet/intl/quote', async (req, res) => {
     const userId = String(req.query.userId || '').trim();
@@ -17499,9 +17513,16 @@ app.get('/api/wallet/intl/quote', async (req, res) => {
         const w = await Wallet.findOne({ xameId: userId }).select('currency').lean();
         const dflt = String(process.env.WALLET_DEFAULT_CURRENCY || 'NGN').toUpperCase();
         const currency = String((w && w.currency) || dflt).toUpperCase();
-        const d = await reloadlyRequest('GET', '/operators/auto-detect/phone/' +
-            encodeURIComponent(phone.replace(/^\+/, '')) + '/countries/' + country);
-        if (!d.ok || !d.json || !d.json.operatorId) {
+        const d = await detectOperator(phone, country);
+        const known = d.ok && d.json && d.json.operatorId;
+        if (country === 'NG' && !(known && /mtn|airtel|glo|9mobile|etisalat|t2/i.test(String(d.json.name || '')))) {
+            const name = ngNetwork(phone);
+            console.warn('XAMEPAY_NG_NETWORK_V1 live lookup gave no network, using the number range:', name || 'none', '| http', d.status,
+                String((d.json && (d.json.message || d.json.name)) || '').replace(/\d{5,}/g, '#').slice(0, 120));
+            if (name) return res.json({ success: true, supported: currency === 'NGN', reason: currency === 'NGN' ? '' : 'Needs a wallet in NGN.',
+                operatorName: name, source: 'number', currency: 'NGN', fixed: false, amounts: [], min: 0, max: 0 });
+        }
+        if (!known) {
             return res.json({ success: false, code: 'OPERATOR_NOT_DETECTED',
                 message: 'Could not detect the network for this number.' });
         }
