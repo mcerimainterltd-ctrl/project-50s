@@ -390,6 +390,15 @@
       <div class="field"><label class="label">VERSION TAG</label><input type="text" id="ann-version" class="input" placeholder="2.1.1"></div>
       <button class="btn btn-primary btn-full" onclick="postAnnouncement()" id="ann-btn">📣 Post to All Users</button>
       <div id="ann-msg"></div>
+      <!-- XAMEPAGE_SEND_LATER_V1 -->
+      <div style="border-top:1px solid #1F2937;margin:16px 0 12px"></div>
+      <div class="field"><label class="label" for="sl-test">TRY IT FIRST: YOUR OWN XAMEID</label><input type="text" id="sl-test" class="input mono" inputmode="numeric" placeholder="058..."></div>
+      <button class="btn btn-ghost btn-full" id="sl-test-btn" onclick="slSend('test')">Send to me first</button>
+      <div class="field" style="margin-top:14px"><label class="label" for="sl-at">SEND LATER (NIGERIA TIME)</label><input type="datetime-local" id="sl-at" class="input"></div>
+      <button class="btn btn-primary btn-full" id="sl-add-btn" onclick="slSend('add')">Send later to all users</button>
+      <div id="sl-msg" role="status" style="font-size:13px;margin-top:8px"></div>
+      <button class="btn btn-ghost" style="margin-top:12px" onclick="slSend('list')">Show what is waiting</button>
+      <div id="sl-list" style="margin-top:8px"></div>
       <p class="announce-note">This will post to the XamePage Official section in Discovery and send a push notification to all users with FCM tokens.</p>
     </div>
 
@@ -2495,6 +2504,45 @@ async function deleteAnnouncement() {
     ? `<span class="success-msg">✓ ${r.message}</span>`
     : `<span class="error-msg">${r.message}</span>`;
   if (r.success) { loadAnnouncements(_annPage); document.getElementById('del-ann-id').value = ''; }
+}
+
+// XAMEPAGE_SEND_LATER_V1
+const slEl = id => document.getElementById(id);
+async function slSend(what, extra) {
+  const secret = slEl('ann-secret').value, msg = slEl('sl-msg');
+  const say = (t, ok) => { msg.textContent = t; msg.style.color = ok ? '#10B981' : '#EF4444'; };
+  if (!secret) return say('Enter the admin secret first.');
+  if (what === 'add' && !confirm('Send this to ALL users at ' + (slEl('sl-at').value.replace('T', ' ') || 'the chosen time') + ', Nigeria time?')) return;
+  const body = { secret, ...(extra || {}) };
+  if (what === 'add' || what === 'test') Object.assign(body, { title: slEl('ann-title').value, caption: slEl('ann-caption').value, mediaUrl: slEl('ann-media').value,
+    mediaType: slEl('ann-media-type').value, downloadUrl: slEl('ann-download').value, actionLabel: slEl('ann-action-label').value, version: slEl('ann-version').value,
+    testId: slEl('sl-test').value.trim(), at: slEl('sl-at').value });
+  const btn = slEl('sl-' + what + '-btn');
+  if (btn) btn.disabled = true;
+  say('Working...', true);
+  const r = await api('POST', '/api/admin/send-later/' + what, body);
+  if (btn) btn.disabled = false;
+  say(r.message || (r.success ? '' : 'That did not work.'), r.success);
+  if (what !== 'list') addLog(r.success, r.message || 'Send later failed');
+  if (r.items) slShow(r.items);
+}
+function slShow(items) {
+  const names = { waiting: 'Waiting', sending: 'Sending now', sent: 'Sent', late: 'Not sent, too late', cancelled: 'Cancelled', check: 'Interrupted, please check' };
+  const box = slEl('sl-list');
+  box.textContent = items.length ? '' : 'Nothing is waiting.';
+  for (const x of items) {
+    const row = document.createElement('div'), info = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid #1F2937;font-size:13px';
+    info.textContent = x.title + ' (' + x.type + ') \u2022 ' + x.when + ' \u2022 ' + (names[x.status] || x.status) + (x.status === 'sent' ? ', ' + x.reached + ' phones notified, ' + x.failed + ' failed' : '');
+    row.appendChild(info);
+    if (x.status === 'waiting') {
+      const b = document.createElement('button');
+      b.className = 'btn btn-danger'; b.textContent = 'Cancel';
+      b.onclick = () => { if (confirm('Cancel "' + x.title + '"?')) slSend('cancel', { id: x.id }); };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
 }
 
 async function postAnnouncement() {

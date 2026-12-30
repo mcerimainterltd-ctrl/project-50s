@@ -19918,6 +19918,11 @@ app.delete('/api/discover/comment/:commentId', async (req, res) => {
 app.get('/api/app/version', async (req, res) => {
     try {
         const v = await AppVersion.findOne().sort({ updatedAt: -1 });
+        // XAMEPAGE_UPDATE_FIX_V1: apps before build 2057 do not say which build they are and compare with an old fixed number,
+        // so they asked even up-to-date people to download outside Google Play. They are told there is nothing newer.
+        if (/^Dart\//.test(String(req.headers['user-agent'] || '')) && !req.query.build) {
+            return res.json({ success: true, version: v ? v.version : '2.1.1', buildNumber: 0, playBuild: 0, downloadUrl: '', ipaUrl: '', forceUpdate: false, changelog: '' });
+        }
         if (!v) return res.json({
             success: true, version: '2.1.1', buildNumber: 478,
             downloadUrl: 'https://github.com/mcerimainterltd-ctrl/Project-50s-flutter/releases/latest',
@@ -19931,6 +19936,7 @@ app.get('/api/app/version', async (req, res) => {
             ipaUrl:      v.ipaUrl,
             forceUpdate: v.forceUpdate,
             changelog:   v.changelog,
+            playBuild:   parseInt(process.env.XAMEPAGE_PLAY_BUILD, 10) || 0, // the newest build live on Google Play
         });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
@@ -21392,6 +21398,23 @@ app.post('/api/xamepage/announce', async (req, res) => {
         res.status(500).json({ success: false, message: err.message });
     }
 });
+
+// XAMEPAGE_SEND_LATER_V1: announcements sent at a chosen time, and a private test (own file).
+try {
+    require('./xamepage-send-later')({ app, mongoose, Announcement: XamePageAnnouncement, User, push: m => admin.messaging().send(m),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a), withJobLock,
+        alertStaff: t => { for (const id of xtAdminAlertIds()) xtNotify(id, t).catch(() => {}); },
+        toChat: async ({ xameId, id, text, media, type }) => { // one user's chat with the official account, the same way as an official broadcast
+            const from = '058000000001', ts = Date.now(), mime = type === 'video' ? 'video/mp4' : 'image/jpeg', file = { url: media, name: 'media', type: mime };
+            const msgs = type === 'video' ? [{ messageId: id, ts, file }, { messageId: id + '-text', ts: ts + 1 }] : [{ messageId: id, ts, file }];
+            for (const m of msgs) await Message.updateOne({ messageId: m.messageId }, { $setOnInsert: { ...m, senderId: from, recipientId: xameId, text } }, { upsert: true });
+            const socketId = findSocketId(xameId);
+            if (socketId) for (const m of msgs) {
+                io.to(socketId).emit('receive-message', { senderId: from, message: { id: m.messageId, senderId: from, text, ts: m.ts, status: 'delivered', ...(m.file && { fileUrl: media, fileMime: mime, file }) } });
+                io.to(socketId).emit('new_message_count', { senderId: from });
+            }
+        } });
+} catch (e) { console.error('XAMEPAGE_SEND_LATER_V1 not loaded:', e.message); }
 
 app.post('/api/admin/delete-discovery-post', async (req, res) => {
     if (!verifyAdminSecret(req, res)) return;
