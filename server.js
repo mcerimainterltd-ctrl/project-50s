@@ -21296,6 +21296,10 @@ async function xamePayDownload(req, res, suffix, ext) {
         res.status(500).json({ success: false, message: err.message });
     }
 }
+// XAMEPAY_UPDATE_CHECK_V1: the app asks this for the newest approved build (own file).
+try {
+    require('./xamepay-update-check')({ app, getApproved: () => XamePayVersion.findOne().sort({ updatedAt: -1 }).lean(), resolveAsset: resolveXamePayAsset, baseUrl: 'https://app.xamepage.com' });
+} catch (e) { console.error('XAMEPAY_UPDATE_CHECK_V1 not loaded:', e.message); }
 app.get('/api/xamepay/download/android', (req, res) => xamePayDownload(req, res, '', '.apk'));
 app.get('/api/xamepay/download/ios', (req, res) => xamePayDownload(req, res, '-ios', '.ipa'));
 
