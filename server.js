@@ -519,6 +519,7 @@ const walletSchema = new mongoose.Schema({
         sentAmount: { type: Number }, recvAmount: { type: Number }, fxRate: { type: Number },
         sentCurrency: { type: String }, recvCurrency: { type: String }, // XAMEPAY_CROSSSEND_V1
         source:    { type: String, default: '' }, // e.g. 'client_payment' for tagged business revenue
+        note:      { type: String }, // XAME_LINK_V1: what the payment is for
         ts:        { type: Date, default: Date.now },
         senderName:              { type: String, default: '' },
         senderBankName:          { type: String, default: '' },
