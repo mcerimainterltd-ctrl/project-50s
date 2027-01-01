@@ -11908,7 +11908,7 @@ app.post(
 );
 
 app.post('/api/wallet/monnify/virtual-account', async (req, res) => {
-    walletAuthAudit(req, '/api/wallet/monnify/virtual-account', req.body && req.body.userId).catch(() => {});
+    if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return; // XAMEPAY_WALLET_LOCK_V1: only the signed-in owner
     const { userId, email, confirmSwitch, bvn } = req.body;
     if (!userId) return res.json({ success: false, message: 'Missing userId' });
     try {
@@ -12154,7 +12154,7 @@ app.post('/api/wallet/monnify/virtual-account', async (req, res) => {
 });
 
 app.post('/api/wallet/flw/virtual-account', async (req, res) => {
-    walletAuthAudit(req, '/api/wallet/flw/virtual-account', req.body && req.body.userId).catch(() => {});
+    if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return; // XAMEPAY_WALLET_LOCK_V1: only the signed-in owner
   const { userId, email, name, currency, bvn, confirmSwitch } = req.body;
   const flwSecret = process.env.FLW_SECRET_KEY;
   if (!flwSecret || !userId) return res.json({ success: false, message: 'Missing fields' });
@@ -12354,7 +12354,7 @@ app.get('/api/wallet/flw/card-callback', async (req, res) => {
 // Squad card/bank payment init (NGN or USD)
 // ── Squad Virtual Account ─────────────────────────────────────────────────────
 app.post('/api/wallet/squad/virtual-account', async (req, res) => {
-    walletAuthAudit(req, '/api/wallet/squad/virtual-account', req.body && req.body.userId).catch(() => {});
+    if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return; // XAMEPAY_WALLET_LOCK_V1: only the signed-in owner
     const { userId, firstName, middleName, lastName, bvn, gender, dob, address } = req.body;
     if (!userId || !firstName || !lastName || !bvn || !dob) {
         return res.status(400).json({ success: false, message: 'Missing required fields: firstName, lastName, bvn, dob.' });
@@ -12489,7 +12489,7 @@ app.post('/api/wallet/squad/virtual-account', async (req, res) => {
 });
 
 app.post('/api/wallet/squad/init-payment', async (req, res) => {
-    walletAuthAudit(req, '/api/wallet/squad/init-payment', req.body && req.body.userId).catch(() => {});
+    if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return; // XAMEPAY_WALLET_LOCK_V1: only the signed-in owner
     const { userId, amount, currency, email, name } = req.body;
     if (!userId || !amount) return res.json({ success: false, message: 'Missing fields.' });
     // XAMEPAY_CURRENCY_GUARD_V1: payment currency must equal the wallet currency
@@ -12628,6 +12628,19 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
   }]);
 });
 
+
+// XAME_LINK_V1: pay a XamePay user from the web (own file). Its /web/pay page is used instead of the older one below.
+// A problem in that file cannot stop the server from starting.
+try {
+    require('./xame-link')({ app, mongoose, Wallet, platformWalletId: PLATFORM_WALLET_ID,
+        creditWalletOnce: (...a) => creditWalletOnce(...a),
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        withJobLock: (...a) => withJobLock(...a),
+        flwKey: () => process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || '',
+        baseUrl: () => String(process.env.SERVER_URL || 'https://app.xamepage.com').replace(/\/+$/, ''),
+        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+} catch (e) { console.error('XAME_LINK_V1 not loaded:', e.message); }
 
 // ── Public Web Send Money Page ───────────────────────────────────────────────
 app.get('/web/pay/:xameId', async (req, res) => {
@@ -12933,8 +12946,8 @@ app.get('/u/:xameId', async (req, res) => {
             .select('xameId firstName lastName profilePic').lean();
         if (!user) return res.status(404).send(`<!DOCTYPE html><html><head><title>XamePage — User Not Found</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#07101C;color:#EDF3F8;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center}a{color:#00B0A0}</style></head><body><h2>User not found</h2><p>This XamePage profile does not exist.</p><a href="https://xamepage.com">← Back to XamePage</a></body></html>`);
 
-        const name       = `${user.firstName} ${user.lastName}`.trim();
-        const pic        = user.profilePic || '';
+        const name       = `${user.firstName} ${user.lastName}`.trim().replace(/[&<>"'`]/g, c => '&#' + c.charCodeAt(0) + ';'); // XAME_LINK_V1: a name can never run as code
+        const pic        = /^https:\/\/[^\s"'<>]+$/.test(user.profilePic || '') ? user.profilePic : '';
         const xameId     = user.xameId;
         const msgUrl      = `https://app.xamepage.com/chat/${xameId}`;
         const callUrl     = `https://app.xamepage.com/web-call/${xameId}`;
@@ -13306,7 +13319,7 @@ app.post('/api/wallet/squad/webhook', express.raw({ type: 'application/json' }),
 
 // Flutterwave USSD payment
 app.post('/api/wallet/flw/ussd', async (req, res) => {
-    walletAuthAudit(req, '/api/wallet/flw/ussd', req.body && req.body.userId).catch(() => {});
+    if (!(await requireWalletSessionOwner(req, res, req.body && req.body.userId))) return; // XAMEPAY_WALLET_LOCK_V1: only the signed-in owner
     const { userId, amount, currency, phone, account_bank } = req.body;
     if (!userId || !amount) return res.json({ success: false, message: 'Missing fields.' });
     if (!account_bank) return res.json({ success: false, message: 'Please select a bank.' });
@@ -13380,6 +13393,7 @@ app.post('/api/wallet/flw/webhook', express.raw({ type: 'application/json' }), a
     const txRef     = payload.data.tx_ref || '';
     // Card payments are handled by /api/wallet/flw/card-callback — skip here
     if (txRef.startsWith('xamepay-card-')) return res.sendStatus(await xamepayCardWebhookCredit(String(payload.data.id ?? '')));
+    if (txRef.startsWith('xamelink-')) return res.sendStatus(app.locals.xameLinkWebhook ? await app.locals.xameLinkWebhook(String(payload.data.id ?? '')) : 503); // XAME_LINK_V1
     // For virtual-account deposits, the server-generated reference is
     // authoritative; narration and metadata must not override its user binding.
     let userId = null;
@@ -18399,6 +18413,7 @@ app.post('/api/wallet/webhook/flw', express.raw({ type: 'application/json' }), a
 
         // Card payments are handled by the callback/verification routes.
         if (txRef.startsWith('xamepay-card-')) return res.sendStatus(await xamepayCardWebhookCredit(txId));
+        if (txRef.startsWith('xamelink-')) return res.sendStatus(app.locals.xameLinkWebhook ? await app.locals.xameLinkWebhook(txId) : 503); // XAME_LINK_V1
 
         if (!process.env.FLW_SECRET || !/^\d+$/.test(txId) || !txRef) {
             console.error('Flutterwave secondary webhook cannot verify payment.');
