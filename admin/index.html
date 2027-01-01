@@ -260,6 +260,7 @@
     <button class="tab" onclick="switchTab('settlement',this)" id="settlement-tab">🏛️ Settlement</button>
     <button class="tab" onclick="switchTab('investors',this)" id="investors-tab">📈 Investors</button>
     <button class="tab" onclick="switchTab('kolo',this)" id="kolo-tab">🐷 Kolo</button>
+    <button class="tab" onclick="switchTab('schedules',this)" id="schedules-tab">📅 Schedules</button>
     <button class="tab" onclick="switchTab('birthdays',this)" id="birthdays-tab">🎂 Birthdays</button>
     <button class="tab" onclick="switchTab('seasons',this)" id="seasons-tab">🎉 Seasons</button>
     <button class="tab" onclick="switchTab('support',this)" id="support-tab">🎧 Support</button>
@@ -1056,6 +1057,31 @@
       <div class="card"><div class="sl">NOW</div><div id="ko-totals" style="font-size:14px;color:#D1D5DB;line-height:1.8"></div></div>
     </div>
   </div>
+  <!-- XAMEPAY_SCHEDULES_ADMIN_V1 -->
+  <div id="tab-schedules" class="content hidden">
+    <div class="card">
+      <div class="sl">SCHEDULED PAYMENTS</div>
+      <p style="font-size:13px;color:#9CA3AF;line-height:1.6;margin-bottom:12px">Users choose dates, and XamePay pays one or many people for them, in fixed amounts or percentages. Payments go out at 8:00 am, Nigerian time. Fees are the same as normal transfers.</p>
+      <div class="field"><label class="label" for="sp-secret">Admin secret</label>
+        <input type="password" id="sp-secret" class="input mono" autocomplete="off" placeholder="Admin secret" onkeydown="if(event.key==='Enter')spLoad()"></div>
+      <button class="btn btn-primary" onclick="spLoad()">Load</button>
+      <div id="sp-msg" role="status" style="margin-top:12px;font-size:13px;color:#9CA3AF"></div>
+    </div>
+    <div id="sp-body" class="hidden" style="flex-direction:column;gap:16px">
+      <div class="card"><div class="sl">NOW</div><div id="sp-totals" style="font-size:14px;color:#D1D5DB;line-height:1.8;white-space:pre-line"></div></div>
+      <div class="card">
+        <div class="sl">SETTINGS</div>
+        <div class="field"><label class="label" for="sp-maxPeople">Most people in one schedule (1 to 50)</label><input id="sp-maxPeople" type="number" min="1" step="1" class="input"></div>
+        <div class="field"><label class="label" for="sp-maxActive">Most schedules per user</label><input id="sp-maxActive" type="number" min="1" step="1" class="input"></div>
+        <div class="field"><label class="label" for="sp-minAmount">Smallest payment to one person (NGN)</label><input id="sp-minAmount" type="number" min="1" step="1" class="input"></div>
+        <div class="field"><label class="label" for="sp-maxAmount">Largest payment to one person (NGN)</label><input id="sp-maxAmount" type="number" min="1" step="1" class="input"></div>
+        <div class="field"><label class="label" for="sp-testers">Test accounts (XameIDs, separated by commas)</label>
+          <textarea id="sp-testers" rows="2" class="input" style="resize:vertical;font-family:inherit"></textarea></div>
+        <label style="display:flex;gap:8px;align-items:center;margin-bottom:16px"><input type="checkbox" id="sp-enabled"> Available to ALL users</label>
+        <button class="btn btn-primary btn-full" id="sp-save" onclick="spSave()">Save settings</button>
+      </div>
+    </div>
+  </div>
   <!-- XAMEPAY_INVESTORS_ADMIN_V1 -->
   <div id="tab-investors" class="content hidden">
     <div class="card">
@@ -1195,7 +1221,7 @@ function switchTab(id, btn) {
     return;
   }
 
-  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','birthdays','seasons','support'].forEach(t => {
+  ['users','announce','log','wallet','xametel','official','xamelive','fixeddeposit','esusu','settlement','investors','kolo','schedules','birthdays','seasons','support'].forEach(t => {
     document.getElementById('tab-'+t).classList.add('hidden');
   });
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
@@ -1803,6 +1829,37 @@ async function koSave() {
   KO_NUM.forEach(k => body[k] = Number(koEl(k).value));
   koEl('save').disabled = true; const r = await koCall(body); koEl('save').disabled = false;
   if (r) { koShow(r); koEl('msg').textContent = 'Saved. ' + (r.settings.enabled ? 'On for ALL users.' : 'Test accounts only.'); }
+}
+// XAMEPAY_SCHEDULES_ADMIN_V1: scheduled payments
+const SP_NUM = ['maxPeople', 'maxActive', 'minAmount', 'maxAmount'], spEl = id => document.getElementById('sp-' + id);
+let spWasEnabled = false;
+async function spCall(body) {
+  const secret = spEl('secret').value.trim();
+  if (!secret) { spEl('msg').textContent = 'Enter the admin secret first.'; return null; }
+  try {
+    const res = await fetch(SERVER + '/api/admin/xamepay/schedules', { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret }, body: body ? JSON.stringify(body) : undefined });
+    const r = await res.json();
+    if (!r.success) { spEl('msg').textContent = r.message || 'Request failed.'; return null; }
+    return r;
+  } catch (e) { spEl('msg').textContent = 'Request failed: ' + e.message; return null; }
+}
+function spShow(r, word) {
+  const s = r.settings, t = r.totals;
+  SP_NUM.forEach(k => spEl(k).value = s[k]);
+  spEl('testers').value = (s.testUserIds || []).join(', ');
+  spEl('enabled').checked = spWasEnabled = s.enabled === true;
+  spEl('totals').textContent = t.active + ' active, ' + t.paused + ' paused\n' + t.week + ' due in the next 7 days\n' + t.waiting + ' waiting for the user to add money\nLast 30 days: ' + t.paid + ' paid (' + fdNaira(t.money) + ' with fees), ' + t.missed + ' missed, ' + t.refused + ' bank payments refused and refunded';
+  spEl('body').classList.remove('hidden'); spEl('body').style.display = 'flex';
+  spEl('msg').textContent = word + ' ' + (s.enabled ? 'On for ALL users.' : 'Test accounts only.');
+}
+async function spLoad() { spEl('msg').textContent = 'Loading...'; const r = await spCall(); if (r) spShow(r, 'Loaded.'); }
+async function spSave() {
+  const enabled = spEl('enabled').checked;
+  if (enabled && !spWasEnabled && !confirm('Turn scheduled payments on for ALL users? Real money will leave their wallets by itself. Continue?')) return;
+  const body = { enabled, testUserIds: spEl('testers').value.split(',').map(x => x.trim()).filter(Boolean) };
+  SP_NUM.forEach(k => body[k] = Number(spEl(k).value));
+  spEl('save').disabled = true; const r = await spCall(body); spEl('save').disabled = false;
+  if (r) spShow(r, 'Saved.');
 }
 // XAMEPAY_INVESTORS_ADMIN_V1: investor opportunities
 const IV_FIELDS = ['title', 'provider', 'secNumber', 'summary', 'details', 'returns', 'riskNote', 'risk', 'duration', 'minAmount', 'status', 'maxAmount', 'minYears', 'maxYears', 'monthlyRate', 'noticeMonths', 'agreement'];

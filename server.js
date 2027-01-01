@@ -17250,6 +17250,19 @@ try {
         withJobLock: (...a) => withJobLock(...a) });
 } catch (e) { console.error('XAMEPAY_KOLO_V1 not loaded:', e.message); }
 
+// XAMEPAY_SCHEDULES_V1: scheduled payments (own file). A problem in that file cannot stop the server from starting.
+try {
+    require('./xamepay-schedules')({ app, mongoose, Wallet, Ledger: WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID, serviceFee: SERVICE_FEE,
+        requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
+        verifyAdminSecret: (...a) => verifyAdminSecret(...a),
+        convertCheckPin: (...a) => convertCheckPin(...a),
+        withJobLock: (...a) => withJobLock(...a),
+        transition: (...a) => transitionWalletTransfer(...a),
+        finalize: (...a) => finalizeWalletTransfer(...a),
+        staffIds: () => xtAdminAlertIds(), flwKey: () => FLW_SECRET,
+        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+} catch (e) { console.error('XAMEPAY_SCHEDULES_V1 not loaded:', e.message); }
+
 // XAMEPAY_REQUESTS_V1: money requests with one-tap Pay (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-requests')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID, serviceFee: SERVICE_FEE,
