@@ -5390,6 +5390,13 @@ function flushPendingIceCandidates(userId, socketId) {
     }
 }
 
+// XAMEPAGE_CALL_ROUTE_V1: XamePay uses the same XameID, but it cannot answer calls or show chats. Its connections are kept apart,
+// and each call keeps to the exact connection that placed or answered it.
+const isXamePaySocket = s => s?.handshake?.query?.app === 'xamepay';
+function walletSocketId(userId) { const room = 'pay:' + userId; return userId && io.sockets.adapter.rooms.has(room) ? room : findSocketId(userId); }
+const callSockets = new Map(); // userId -> socketId in the current call
+function pinCallSocket(userId, socketId) { if (!userId) return; if (socketId && io.sockets.sockets.has(socketId)) callSockets.set(userId, socketId); else callSockets.delete(userId); }
+function callSocketId(userId) { const s = callSockets.get(userId); return s && io.sockets.sockets.has(s) ? s : findSocketId(userId); }
 function findSocketId(userId) { // MULTI_INSTANCE_ROUTE_V1: this copy first; else, with Redis on, the user's room on another copy
     const local = findSocketIdLocal(userId);
     if (local) return local;
@@ -7428,7 +7435,10 @@ io.on('connection', (socket) => {
         });
     }
 
-    if (userId) {
+    if (userId && isXamePaySocket(socket)) { // XAMEPAGE_CALL_ROUTE_V1
+        socket.join('pay:' + userId);
+        if (socket.sessionToken) sessionTokenToSocketMap.set(socket.sessionToken, socket.id);
+    } else if (userId) {
         if (disconnectTimeouts.has(userId)) {
             clearTimeout(disconnectTimeouts.get(userId));
             disconnectTimeouts.delete(userId);
@@ -7534,11 +7544,11 @@ io.on('connection', (socket) => {
     });
 
     socket.on('wallet:transfer', async ({ recipientId, recipientName, senderId, senderName, amount, currency }) => {
-        const recipSocketId = findSocketId(recipientId);
+        const recipSocketId = walletSocketId(recipientId);
         if (recipSocketId) {
             io.to(recipSocketId).emit('wallet:receive', { senderId, senderName, amount, currency });
         }
-        const senderSocketId = findSocketId(senderId);
+        const senderSocketId = walletSocketId(senderId);
         if (senderSocketId) {
             io.to(senderSocketId).emit('wallet:debit', { recipientId, recipientName: recipientName || recipientId, amount, currency });
         }
@@ -7622,7 +7632,8 @@ io.on('connection', (socket) => {
             socket.liveIsBroadcaster = false;
         }
 
-        const uid = socket.userId || socketToUserMap.get(socket.id);
+        const uid = isXamePaySocket(socket) ? null : socket.userId || socketToUserMap.get(socket.id); // XAMEPAGE_CALL_ROUTE_V1
+        if (uid && callSockets.get(uid) === socket.id) callSockets.delete(uid);
 
         if (socket.sessionToken &&
             sessionTokenToSocketMap.get(socket.sessionToken) === socket.id) {
@@ -7757,7 +7768,7 @@ io.on('connection', (socket) => {
     });
 
     socket.on('get_contacts', async (reqId) => {
-        if (socketToUserMap.get(socket.id) !== reqId) return socket.emit('contacts_list', []);
+        if ((isXamePaySocket(socket) ? socket.userId : socketToUserMap.get(socket.id)) !== reqId) return socket.emit('contacts_list', []); // XAMEPAGE_CALL_ROUTE_V1
         try {
             socket.emit('contacts_list', await getFullContactData(reqId));
         } catch (err) {
@@ -8561,6 +8572,7 @@ io.on('connection', (socket) => {
                     return;
                 }
 
+                pinCallSocket(callerId, socket.id); pinCallSocket(recipientId, recipSocketId); // XAMEPAGE_CALL_ROUTE_V1
                 io.to(recipSocketId).emit('call-user', {
                     offer, callerId, callType, callId,
                     caller: { xameId: fc.xameId, preferredName: fc.preferredName, profilePic: fc.profilePic, displayName: incomingName }
@@ -8605,6 +8617,7 @@ io.on('connection', (socket) => {
                             const saved = recipient.contacts.find(c => c.contactId?.xameId === callerId);
                             const incomingName = getContactDisplayName(callerId, fc, saved);
 
+                            pinCallSocket(callerId, socket.id); pinCallSocket(recipientId, null); // XAMEPAGE_CALL_ROUTE_V1
                             pendingNativeCallOffers.set(recipientId, {
                                 offer, callerId, callType, callId,
                                 caller: { xameId: fc.xameId, preferredName: fc.preferredName, profilePic: fc.profilePic, displayName: incomingName },
@@ -8699,7 +8712,8 @@ io.on('connection', (socket) => {
         }
 
         // Normal Flutter ↔ Flutter call.
-        const sid = findSocketId(recipientId);
+        pinCallSocket(socketToUserMap.get(socket.id), socket.id); // XAMEPAGE_CALL_ROUTE_V1
+        const sid = callSocketId(recipientId);
         if (sid) io.to(sid).emit('make-answer', {
             answer,
             senderId: socketToUserMap.get(socket.id)
@@ -8720,7 +8734,7 @@ io.on('connection', (socket) => {
         }
 
         // Normal Flutter ↔ Flutter call.
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         const payload = { candidate, senderId: socketToUserMap.get(socket.id) };
         if (sid) {
             io.to(sid).emit('ice-candidate', payload);
@@ -8740,7 +8754,7 @@ io.on('connection', (socket) => {
         const senderId = socketToUserMap.get(socket.id);
         if (!senderId || !recipientId || !offer) return;
         if (webCallSockets?.has(recipientId)) return;
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (sid) io.to(sid).emit('call-renegotiate-offer', { offer, callId, senderId });
     });
 
@@ -8748,7 +8762,7 @@ io.on('connection', (socket) => {
         const senderId = socketToUserMap.get(socket.id);
         if (!senderId || !recipientId || !answer) return;
         if (webCallSockets?.has(recipientId)) return;
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (sid) io.to(sid).emit('call-renegotiate-answer', { answer, callId, senderId });
     });
 
@@ -8793,7 +8807,7 @@ io.on('connection', (socket) => {
         }
 
         // Normal Flutter ↔ Flutter call.
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (sid) {
             io.to(sid).emit('call-accepted', {
                 recipientId: acceptorId
@@ -8858,7 +8872,7 @@ io.on('connection', (socket) => {
         }
 
         // Normal Flutter ↔ Flutter call.
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         // Clear active call status for both parties
         activeCalls.delete(rejectorId);
         activeCalls.delete(recipientId);
@@ -8909,20 +8923,20 @@ io.on('connection', (socket) => {
 
     socket.on('call-hold', ({ recipientId }) => {
         const uid = socketToUserMap.get(socket.id);
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (sid) io.to(sid).emit('call-held', { senderId: uid });
     });
 
     socket.on('call-resume', ({ recipientId }) => {
         const uid = socketToUserMap.get(socket.id);
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (sid) io.to(sid).emit('call-resumed', { senderId: uid });
     });
 
     // XAME_TRANSLATE_V1: relay live call captions to the other party
     socket.on('call-caption', ({ recipientId, text, lang, seq }) => {
         const uid = socketToUserMap.get(socket.id);
-        const sid = findSocketId(recipientId);
+        const sid = callSocketId(recipientId);
         if (!uid || !sid) return;
         if (typeof text !== 'string' || text.length === 0 || text.length > 500) return;
         io.to(sid).emit('call-caption', {
@@ -9048,12 +9062,12 @@ io.on('connection', (socket) => {
                 callType: callMsg.callType, callStatus: 'ended',
                 callDuration: duration, status: 'sent',
             };
-            const recipSid = findSocketId(recipientId);
+            const recipSid = callSocketId(recipientId);
             if (recipSid) {
                 io.to(recipSid).emit('call-ended', { senderId: uid });
                 io.to(recipSid).emit('new_message', { ...msgPayload, direction: 'received' });
             }
-            const callerSid = findSocketId(uid);
+            const callerSid = callSocketId(uid);
             if (callerSid) {
                 io.to(callerSid).emit('call-ended', { senderId: recipientId });
                 io.to(callerSid).emit('new_message', { ...msgPayload, direction: 'sent' });
@@ -12640,7 +12654,7 @@ try {
         withJobLock: (...a) => withJobLock(...a),
         flwKey: () => process.env.FLW_SECRET_KEY || process.env.FLW_SECRET || '',
         baseUrl: () => String(process.env.SERVER_URL || 'https://app.xamepage.com').replace(/\/+$/, ''),
-        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+        emitTo: (userId, event, data) => { try { const s = walletSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
 } catch (e) { console.error('XAME_LINK_V1 not loaded:', e.message); }
 
 // ── Public Web Send Money Page ───────────────────────────────────────────────
@@ -13302,7 +13316,7 @@ app.post('/api/wallet/squad/webhook', express.raw({ type: 'application/json' }),
                 return res.status(503).send('Wallet confirmation unavailable');
             }
 
-            const sockId = findSocketId(userId);
+            const sockId = walletSocketId(userId);
             if (sockId) {
                 io.to(sockId).emit('wallet:funded', {
                     amount,
@@ -13617,7 +13631,7 @@ app.post('/api/wallet/flw/webhook', express.raw({ type: 'application/json' }), a
 
         // Do not emit a second credit notification for a replayed webhook.
         if (creditResult.credited) {
-          const recipSocketId = findSocketId(userId);
+          const recipSocketId = walletSocketId(userId);
           if (recipSocketId) {
             io.to(recipSocketId).emit('wallet:receive', {
               senderId: 'bank',
@@ -13760,7 +13774,7 @@ app.post('/api/wallet/monnify/webhook', express.raw({ type: 'application/json' }
                 return res.status(503).send('Wallet confirmation unavailable');
             }
 
-            const sockId = findSocketId(userId);
+            const sockId = walletSocketId(userId);
             if (sockId) {
                 io.to(sockId).emit('wallet:receive', {
                     senderId: 'bank',
@@ -13826,7 +13840,7 @@ app.post('/api/wallet/psk/webhook', express.raw({ type: 'application/json' }), a
     const customerEmail = payload.data.customer?.email || '';
     const userId = customerEmail.split('@')[0];
     if (userId && amount) {
-      const recipSocketId = findSocketId(userId);
+      const recipSocketId = walletSocketId(userId);
       if (recipSocketId) {
         io.to(recipSocketId).emit('wallet:receive', {
           senderId: 'bank',
@@ -16803,7 +16817,7 @@ app.post('/api/wallet/p2p/convert-send', async (req, res) => {
             await session.endSession();
         }
         try {
-            const sock = findSocketId(recipientId);
+            const sock = walletSocketId(recipientId);
             if (sock) io.to(sock).emit('wallet:receive', { senderId: userId, senderName,
                 amount: q.receive, currency: q.to, reference });
         } catch (_) {}
@@ -17275,14 +17289,14 @@ try {
         transition: (...a) => transitionWalletTransfer(...a),
         finalize: (...a) => finalizeWalletTransfer(...a),
         staffIds: () => xtAdminAlertIds(), flwKey: () => FLW_SECRET,
-        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+        emitTo: (userId, event, data) => { try { const s = walletSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
 } catch (e) { console.error('XAMEPAY_SCHEDULES_V1 not loaded:', e.message); }
 
 // XAMEPAY_REQUESTS_V1: money requests with one-tap Pay (own file). A problem in that file cannot stop the server from starting.
 try {
     require('./xamepay-requests')({ app, mongoose, Wallet, WalletTransferLedger, platformWalletId: PLATFORM_WALLET_ID, serviceFee: SERVICE_FEE,
         requireWalletSessionOwner: (...a) => requireWalletSessionOwner(...a),
-        emitTo: (userId, event, data) => { try { const s = findSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
+        emitTo: (userId, event, data) => { try { const s = walletSocketId(userId); if (s) io.to(s).emit(event, data); } catch (_) {} } });
 } catch (e) { console.error('XAMEPAY_REQUESTS_V1 not loaded:', e.message); }
 
 // XAMEPAY_FUNDS_CHECK_V1: report only (own file). A problem in that file cannot stop the server from starting.
@@ -17903,11 +17917,11 @@ app.post('/api/wallet/p2p', async (req, res) => {
         }
 
         if (!duplicate) {
-            const recipientSocket = findSocketId(recipientId);
+            const recipientSocket = walletSocketId(recipientId);
             if (recipientSocket) io.to(recipientSocket).emit('wallet:receive', {
                 senderId, senderName, amount, currency, reference
             });
-            const senderSocket = findSocketId(senderId);
+            const senderSocket = walletSocketId(senderId);
             if (senderSocket) io.to(senderSocket).emit('wallet:debit', {
                 recipientId, recipientName, amount, currency, reference
             });
@@ -18531,7 +18545,7 @@ app.post('/api/wallet/webhook/flw', express.raw({ type: 'application/json' }), a
 
         if (creditResult.credited) {
             const wallet = await Wallet.findOne({ xameId: userId }).lean();
-            const socketId = findSocketId(userId);
+            const socketId = walletSocketId(userId);
             if (socketId) {
                 io.to(socketId).emit('wallet:funded', {
                     amount: Number(verified.amount),
